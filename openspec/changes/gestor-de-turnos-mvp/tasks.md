@@ -30,10 +30,10 @@
 - [ ] Calcular posición y ETA dinámico.
 
 ### 1.3 Tiempo real y notificaciones
-- [ ] Implementar canal SSE/Socket.IO + fallback polling.
-- [ ] Emitir eventos `queue.updated`, `ticket.near`, `ticket.called`.
-- [ ] Implementar regla N turnos antes (`NOTIFY_NEAR_TURNS`, default 3).
-- [ ] Implementar adaptador webhook/Telegram (simulación configurable).
+- [x] Implementar canal SSE (`/api/events`) + fallback polling (GET endpoints).
+- [x] Emitir eventos `queue.updated`, `ticket.near`, `ticket.called` (y eventos de ciclo de vida).
+- [x] Implementar regla N turnos antes (`NOTIFY_NEAR_TURNS`, default 3).
+- [x] Implementar adaptador webhook/Telegram (configurable por env vars).
 
 ### 1.4 Frontend
 - [ ] Vista Ciudadano: solicitud + seguimiento de turno.

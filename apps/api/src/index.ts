@@ -3,8 +3,11 @@ import cors from '@fastify/cors';
 import { openDb, getSeedSummary } from './db.js';
 import {
   createTicket, getTicketByNumber, getActiveTicketByCitizen,
-  getQueue, getDisplay, listServices, callNext, recallTicket, markServed, markMissed
+  getQueue, getDisplay, listServices, callNext, recallTicket, markServed, markMissed,
+  getNearCandidates, getTicketRow
 } from './tickets.js';
+import { bus } from './events.js';
+import { notifyNear, notifyCalled } from './notify.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -16,6 +19,13 @@ const app = Fastify({ logger: true });
 await app.register(cors, { origin: CORS_ORIGIN === 'true' ? true : CORS_ORIGIN });
 
 const db = openDb(DATABASE_URL);
+
+async function emitNearForService(serviceId: string) {
+  const candidates = getNearCandidates(db, serviceId, NEAR_TURNS);
+  for (const c of candidates) {
+    await notifyNear(db, c, c.position);
+  }
+}
 
 app.get('/healthz', async () => ({ status: 'ok' }));
 
@@ -37,7 +47,7 @@ app.get('/metrics', async (_req, reply) => {
     '# HELP gestor_tickets_total Total tickets created',
     '# TYPE gestor_tickets_total gauge',
     `gestor_tickets_total ${totals.tickets_total}`,
-    '# HELP gestor_tickets_called_total Total tickets currently/ever called (current called count)',
+    '# HELP gestor_tickets_called_total Current tickets in called status',
     '# TYPE gestor_tickets_called_total gauge',
     `gestor_tickets_called_total ${totals.tickets_called}`,
     '# HELP gestor_tickets_served_total Total tickets served',
@@ -64,7 +74,11 @@ app.post('/api/tickets', async (req, reply) => {
     contact: body.contact ? String(body.contact) : undefined
   }, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
-  return reply.status(201).send(result.ticket);
+  const ticket = (result as any).ticket;
+  bus.publish({ type: 'ticket.created', serviceId: ticket.service?.id, ticketNumber: ticket.ticketNumber, ts: new Date().toISOString() });
+  bus.publish({ type: 'queue.updated', serviceId: ticket.service?.id, ts: new Date().toISOString() });
+  await emitNearForService(ticket.service?.id);
+  return reply.status(201).send(ticket);
 });
 
 app.get('/api/tickets/:ticketNumber', async (req, reply) => {
@@ -98,6 +112,11 @@ app.post('/api/operator/counters/:counterId/call-next', async (req, reply) => {
   const { counterId } = req.params as { counterId: string };
   const result = callNext(db, counterId, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
+  const r = result as any;
+  bus.publish({ type: 'queue.updated', serviceId: r.ticket.service?.id, ts: new Date().toISOString() });
+  const row = getTicketRow(db, r.ticket.ticketNumber);
+  if (row) await notifyCalled(db, row, r.counter.name);
+  await emitNearForService(r.ticket.service?.id);
   return result;
 });
 
@@ -105,6 +124,10 @@ app.post('/api/operator/tickets/:ticketNumber/recall', async (req, reply) => {
   const { ticketNumber } = req.params as { ticketNumber: string };
   const result = recallTicket(db, ticketNumber);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
+  const r = result as any;
+  bus.publish({ type: 'ticket.recalled', serviceId: r.ticket.service?.id, ticketNumber: r.ticket.ticketNumber, counterName: r.ticket.counter?.name, ts: new Date().toISOString() });
+  const row = getTicketRow(db, r.ticket.ticketNumber);
+  if (row && r.ticket.counter?.name) await notifyCalled(db, row, r.ticket.counter.name, true); // re-emit
   return result;
 });
 
@@ -112,6 +135,10 @@ app.post('/api/operator/tickets/:ticketNumber/serve', async (req, reply) => {
   const { ticketNumber } = req.params as { ticketNumber: string };
   const result = markServed(db, ticketNumber, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
+  const r = result as any;
+  bus.publish({ type: 'ticket.served', serviceId: r.ticket.service?.id, ticketNumber: r.ticket.ticketNumber, ts: new Date().toISOString() });
+  bus.publish({ type: 'queue.updated', serviceId: r.ticket.service?.id, ts: new Date().toISOString() });
+  await emitNearForService(r.ticket.service?.id);
   return result;
 });
 
@@ -119,13 +146,42 @@ app.post('/api/operator/tickets/:ticketNumber/miss', async (req, reply) => {
   const { ticketNumber } = req.params as { ticketNumber: string };
   const result = markMissed(db, ticketNumber, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
+  const r = result as any;
+  bus.publish({ type: 'ticket.missed', serviceId: r.ticket.service?.id, ticketNumber: r.ticket.ticketNumber, ts: new Date().toISOString() });
+  bus.publish({ type: 'queue.updated', serviceId: r.ticket.service?.id, ts: new Date().toISOString() });
+  await emitNearForService(r.ticket.service?.id);
   return result;
+});
+
+// SSE events
+app.get('/api/events', async (req, reply) => {
+  reply.raw.setHeader('Content-Type', 'text/event-stream');
+  reply.raw.setHeader('Cache-Control', 'no-cache');
+  reply.raw.setHeader('Connection', 'keep-alive');
+  reply.raw.flushHeaders?.();
+  reply.raw.write(`event: hello\ndata: ${JSON.stringify({ ok: true, ts: new Date().toISOString() })}\n\n`);
+
+  const onEvent = (event: any) => {
+    reply.raw.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  };
+  bus.on('event', onEvent);
+
+  const heartbeat = setInterval(() => {
+    reply.raw.write(`: ping ${Date.now()}\n\n`);
+  }, 15000);
+
+  req.raw.on('close', () => {
+    clearInterval(heartbeat);
+    bus.off('event', onEvent);
+  });
+
+  return reply.hijack();
 });
 
 app.get('/', async () => ({
   name: 'Gestor de Turnos API',
   status: 'ok',
-  docs: ['/healthz','/readyz','/metrics','/api/services','/api/tickets','/api/queue','/api/display']
+  docs: ['/healthz','/readyz','/metrics','/api/services','/api/tickets','/api/queue','/api/display','/api/events']
 }));
 
 const close = async () => {

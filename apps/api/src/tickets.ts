@@ -93,20 +93,20 @@ function shapeTicket(db: DB, t: TicketRow) {
 
 export function refreshNearStatuses(db: DB, serviceId: string, nearTurns: number) {
   const rows = db.prepare(
-    `SELECT id, status FROM tickets WHERE service_id = ? AND status IN ('WAITING','NEAR') ORDER BY created_at ASC`
-  ).all(serviceId) as { id: string; status: TicketStatus }[];
-  const updates: { id: string; to: TicketStatus }[] = [];
+    `SELECT id, status, ticket_number, contact, service_id FROM tickets WHERE service_id = ? AND status IN ('WAITING','NEAR') ORDER BY created_at ASC`
+  ).all(serviceId) as { id: string; status: TicketStatus; ticket_number: string; contact: string | null; service_id: string }[];
+  const becameNear: { id: string; ticket_number: string; contact: string | null; service_id: string; position: number }[] = [];
   const upd = db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?');
   const tx = db.transaction(() => {
     rows.forEach((r, idx) => {
       const ahead = idx; // 0 means next
       const shouldBeNear = ahead < nearTurns; // within N
-      if (shouldBeNear && r.status === 'WAITING') { upd.run('NEAR', now(), r.id); updates.push({ id: r.id, to: 'NEAR' }); }
-      if (!shouldBeNear && r.status === 'NEAR') { upd.run('WAITING', now(), r.id); updates.push({ id: r.id, to: 'WAITING' }); }
+      if (shouldBeNear && r.status === 'WAITING') { upd.run('NEAR', now(), r.id); becameNear.push({ ...r, position: idx + 1 }); }
+      if (!shouldBeNear && r.status === 'NEAR') { upd.run('WAITING', now(), r.id); }
     });
   });
   tx();
-  return updates;
+  return becameNear;
 }
 
 export function createTicket(db: DB, input: { serviceId: string; citizenIdNumber: string; citizenName: string; contact?: string }, nearTurns: number) {
@@ -193,6 +193,18 @@ export function getDisplay(db: DB) {
 export function listServices(db: DB) {
   return db.prepare('SELECT id, code, name, active, avg_service_minutes FROM services WHERE active = 1 ORDER BY code').all();
 }
+
+export function getNearCandidates(db: DB, serviceId: string, nearTurns: number) {
+  const rows = db.prepare(
+    `SELECT id, ticket_number, contact, service_id FROM tickets WHERE service_id = ? AND status IN ('WAITING','NEAR') ORDER BY created_at ASC LIMIT ?`
+  ).all(serviceId, nearTurns) as { id: string; ticket_number: string; contact: string | null; service_id: string }[];
+  return rows.map((r, idx) => ({ ...r, position: idx + 1 }));
+}
+
+export function getTicketRow(db: DB, ticketNumber: string) {
+  return db.prepare('SELECT * FROM tickets WHERE ticket_number = ?').get(ticketNumber.toUpperCase()) as TicketRow | undefined;
+}
+
 
 export function callNext(db: DB, counterId: string, nearTurns: number) {
   const counter = getCounter(db, counterId);
