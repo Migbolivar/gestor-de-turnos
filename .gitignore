@@ -1,0 +1,28 @@
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Env/secrets
+.env
+.env.*
+!.env.example
+
+# Node (future implementation)
+node_modules/
+dist/
+build/
+coverage/
+
+# Python (if used)
+__pycache__/
+*.pyc
+
+# Logs
+*.log
+
+# SQLite local
+*.db
+*.sqlite
+*.sqlite3
