@@ -11,15 +11,19 @@
 - [ ] Crear repo GitHub público y mirror GitLab.
 - [ ] Realizar commits por hito y push a ambos remotos.
 
-## Fase 1 — MVP funcional (implementación futura)
+## Fase 1 — MVP funcional (en progreso)
 ### 1.1 Base del proyecto
-- [ ] Inicializar monorepo/app (`apps/api`, `apps/web`) con TypeScript.
+- [x] Inicializar monorepo/app (`apps/api`, `apps/web`) con TypeScript.
 - [ ] Configurar lint/format/test básico y scripts.
-- [ ] Crear `docker-compose.yml` (api, web, volumen DB) y `.env.example` real.
+- [x] Crear `docker-compose.yml` (api, web, volumen DB) y `.env.example` real.
 
 ### 1.2 Backend y datos
-- [ ] Modelar DB (services, counters, tickets, ticket_events, notifications).
-- [ ] Implementar migraciones y seed (≥2 servicios, ≥2 taquillas).
+- [x] Modelar DB base (services, counters, tickets) + migración inicial.
+- [x] Implementar seed (≥2 servicios, ≥2 taquillas).
+- [ ] Implementar `POST /api/tickets` con anti-duplicado cédula+servicio activo.
+- [ ] Implementar consultas de ticket/cola/pantalla (`GET /api/tickets/{code}`, `/api/queue`, `/api/display`).
+- [ ] Implementar acciones operador (call-next, recall, serve, miss).
+- [ ] Calcular posición y ETA dinámico.
 - [ ] Implementar `POST /api/tickets` con anti-duplicado cédula+servicio activo.
 - [ ] Implementar consultas de ticket/cola/pantalla (`GET /api/tickets/{code}`, `/api/queue`, `/api/display`).
 - [ ] Implementar acciones operador (call-next, recall, serve, miss).

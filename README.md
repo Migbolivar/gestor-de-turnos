@@ -58,16 +58,30 @@ Más detalle: [`docs/architecture.md`](docs/architecture.md)
 - [Diseño OpenSpec](openspec/changes/gestor-de-turnos-mvp/design.md)
 - [Tareas OpenSpec](openspec/changes/gestor-de-turnos-mvp/tasks.md)
 
-## Ejecución local (objetivo del MVP)
-> La implementación de código se hará en la siguiente fase. El entregable objetivo es:
+## Ejecución local (Paso 1 implementado: scaffold + Docker + seed)
 
 ```bash
 docker compose up --build
 ```
 
-Con seed automático:
-- 2 servicios: `Información General`, `Recepción de Documentos` (o equivalente)
+URLs:
+- Web: http://localhost:8080
+- API: http://localhost:3000
+- Health: http://localhost:3000/healthz
+- Seed (resumen): http://localhost:3000/api/seed
+
+Seed automático (SQLite):
+- 2 servicios: `Información General` (A), `Recepción de Documentos` (B)
 - 2 taquillas: `Taquilla 1`, `Taquilla 2`
+
+Desarrollo local (sin Docker):
+```bash
+# API
+cd apps/api && npm install && npm run dev
+
+# Web (otra terminal)
+cd apps/web && npm install && npm run dev
+```
 
 ## Variables de entorno
 Ver [`.env.example`](.env.example). No commitear secretos.
