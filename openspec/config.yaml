@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  Proyecto: Gestor de Turnos (Fila Cero) - sistema digital de gestión de turnos para atención ciudadana (Venezuela).
+  Idioma: escribir todos los artefactos en español.
+  Alcance actual: solo documentación y estructura OpenSpec (sin implementación de código en esta fase).
+  Entregable hackatón: repo con commits claros, README, diseño técnico/API, y plan ejecutable con docker compose y seed (2 servicios, 2 taquillas).
+  Restricciones: solución usable con baja alfabetización digital y conectividad intermitente; priorizar canales web en tiempo real con fallback.
+  Stack objetivo (todo gratis): Frontend React+Vite (Vercel/Cloudflare Pages), Backend Node.js+TypeScript+Fastify/Express (Render/Fly/Koyeb), DB SQLite local/docker y Turso/Neon en producción, tiempo real SSE/Socket.IO, observabilidad con logs JSON + healthchecks + métricas + Sentry/UptimeRobot free tier.
+  Nombres de estados del turno: En espera, Próximo, En atención, Atendido, Ausente.
+
+rules:
+  proposal:
+    - Incluir objetivos, alcance, fuera de alcance, riesgos y criterios de aceptación medibles.
+    - Mapear requisitos al reto Fila Cero.
+  specs:
+    - Usar escenarios Given/When/Then.
+    - Cubrir casos de error y reconexión.
+  tasks:
+    - Dividir tareas en fases (MVP, hardening, producción) con entregables verificables.

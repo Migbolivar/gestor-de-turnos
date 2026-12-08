@@ -1,0 +1,63 @@
+# Tareas: Gestor de Turnos (Fila Cero) — MVP
+
+> Estado actual: **fase de documentación/OpenSpec solamente** (no implementación de código en esta entrega).
+
+## Fase 0 — Documentación y validación (actual)
+- [x] Extraer y revisar enunciado del reto (PDF/DOCX).
+- [x] Definir propuesta OpenSpec (problema, alcance, riesgos, criterios de aceptación).
+- [x] Definir diseño end-to-end (frontend, backend, DB gratis, deploy, observabilidad).
+- [x] Definir especificaciones por capacidad (escenarios Given/When/Then).
+- [x] Preparar README/docs de arquitectura, API, despliegue y observabilidad.
+- [ ] Crear repo GitHub público y mirror GitLab.
+- [ ] Realizar commits por hito y push a ambos remotos.
+
+## Fase 1 — MVP funcional (implementación futura)
+### 1.1 Base del proyecto
+- [ ] Inicializar monorepo/app (`apps/api`, `apps/web`) con TypeScript.
+- [ ] Configurar lint/format/test básico y scripts.
+- [ ] Crear `docker-compose.yml` (api, web, volumen DB) y `.env.example` real.
+
+### 1.2 Backend y datos
+- [ ] Modelar DB (services, counters, tickets, ticket_events, notifications).
+- [ ] Implementar migraciones y seed (≥2 servicios, ≥2 taquillas).
+- [ ] Implementar `POST /api/tickets` con anti-duplicado cédula+servicio activo.
+- [ ] Implementar consultas de ticket/cola/pantalla (`GET /api/tickets/{code}`, `/api/queue`, `/api/display`).
+- [ ] Implementar acciones operador (call-next, recall, serve, miss).
+- [ ] Calcular posición y ETA dinámico.
+
+### 1.3 Tiempo real y notificaciones
+- [ ] Implementar canal SSE/Socket.IO + fallback polling.
+- [ ] Emitir eventos `queue.updated`, `ticket.near`, `ticket.called`.
+- [ ] Implementar regla N turnos antes (`NOTIFY_NEAR_TURNS`, default 3).
+- [ ] Implementar adaptador webhook/Telegram (simulación configurable).
+
+### 1.4 Frontend
+- [ ] Vista Ciudadano: solicitud + seguimiento de turno.
+- [ ] Vista Operador: llamar/re-llamar/atender/ausente.
+- [ ] Vista Pantalla pública: últimos llamados y taquilla.
+- [ ] Manejo de reconexión y recuperación por código/cédula.
+
+### 1.5 Verificación MVP
+- [ ] Prueba E2E manual del flujo completo.
+- [ ] Validar anti-duplicado y recuperación por reconexión.
+- [ ] Validar `docker compose up --build` con seed.
+
+## Fase 2 — Hardening y producción
+- [ ] Autenticación básica operador (PIN/usuario) y roles.
+- [ ] Rate limiting y validaciones reforzadas.
+- [ ] Persistencia productiva en Turso/Neon + migraciones CI.
+- [ ] CI/CD GitHub Actions (build/test/deploy).
+- [ ] Configurar Sentry, UptimeRobot/Better Stack, métricas/dashboards.
+- [ ] Runbook de incidentes y rollback.
+
+## Fase 3 — Mejoras
+- [ ] Multi-sede / multi-oficina.
+- [ ] Reportes y analítica de tiempos de espera.
+- [ ] Integración SMS/WhatsApp oficial.
+- [ ] Accesibilidad WCAG y multi-idioma.
+
+## Definición de hecho (DoD)
+- Cumple criterios de aceptación del reto.
+- Documentación actualizada (README + docs + OpenSpec).
+- Demo reproducible localmente con Docker.
+- Commits claros y trazables.
