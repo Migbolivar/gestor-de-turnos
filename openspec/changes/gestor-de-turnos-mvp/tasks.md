@@ -42,9 +42,9 @@
 - [x] Manejo de reconexión/actualización (SSE + polling fallback) y consulta por código.
 
 ### 1.5 Verificación MVP
-- [ ] Prueba E2E manual del flujo completo.
-- [ ] Validar anti-duplicado y recuperación por reconexión.
-- [ ] Validar `docker compose up --build` con seed.
+- [x] Prueba E2E manual del flujo completo (API smoke test: crear, duplicado, consultar, llamar, re-llamar, atender, ausente, display, métricas).
+- [x] Validar anti-duplicado y recuperación por consulta de código/cédula.
+- [ ] Validar `docker compose up --build` en entorno con Docker (no disponible en este WSL; config lista).
 
 ## Fase 2 — Hardening y producción
 - [ ] Autenticación básica operador (PIN/usuario) y roles.

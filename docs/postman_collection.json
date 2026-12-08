@@ -1,0 +1,31 @@
+{
+  "info": {
+    "name": "Gestor de Turnos - Fila Cero",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" }
+  ],
+  "item": [
+    { "name": "Health", "request": { "method": "GET", "url": "{{baseUrl}}/healthz" } },
+    { "name": "Services", "request": { "method": "GET", "url": "{{baseUrl}}/api/services" } },
+    {
+      "name": "Create Ticket",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"serviceId\": \"svc_info\",\n  \"citizenIdNumber\": \"V-12345678\",\n  \"citizenName\": \"Maria Perez\",\n  \"contact\": \"telegram:@maria\"\n}" },
+        "url": "{{baseUrl}}/api/tickets"
+      }
+    },
+    { "name": "Get Ticket by Code", "request": { "method": "GET", "url": "{{baseUrl}}/api/tickets/A-001" } },
+    { "name": "Get Active by Cedula", "request": { "method": "GET", "url": "{{baseUrl}}/api/tickets/active?citizenIdNumber=V-12345678&serviceId=svc_info" } },
+    { "name": "Queue by Service", "request": { "method": "GET", "url": "{{baseUrl}}/api/queue?serviceId=svc_info" } },
+    { "name": "Display", "request": { "method": "GET", "url": "{{baseUrl}}/api/display" } },
+    { "name": "Operator Call Next (ctr_1)", "request": { "method": "POST", "url": "{{baseUrl}}/api/operator/counters/ctr_1/call-next" } },
+    { "name": "Operator Recall (A-001)", "request": { "method": "POST", "url": "{{baseUrl}}/api/operator/tickets/A-001/recall" } },
+    { "name": "Operator Serve (A-001)", "request": { "method": "POST", "url": "{{baseUrl}}/api/operator/tickets/A-001/serve" } },
+    { "name": "Operator Miss (A-001)", "request": { "method": "POST", "url": "{{baseUrl}}/api/operator/tickets/A-001/miss" } },
+    { "name": "Metrics", "request": { "method": "GET", "url": "{{baseUrl}}/metrics" } }
+  ]
+}

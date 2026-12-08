@@ -2,7 +2,7 @@
 
 Sistema digital de gestión de turnos para atención ciudadana. Permite solicitar turnos, visualizar el avance de la cola en tiempo real y recibir notificaciones cuando el turno se aproxima.
 
-> **Estado del repo:** MVP funcional base implementado. Pasos 1-4 completados (scaffold+Docker+seed, API turnos/cola/operador, SSE+notificaciones, frontend ciudadano/operador/pantalla).
+> **Estado del repo:** MVP funcional implementado (Pasos 1-5). Pendiente: validación final de `docker compose up --build` en una máquina con Docker.
 
 ## Enlaces
 - GitHub (principal): https://github.com/Migbolivar/gestor-de-turnos
@@ -51,12 +51,24 @@ Más detalle: [`docs/architecture.md`](docs/architecture.md)
 - [Arquitectura y flujo de estados](docs/architecture.md)
 - [API (endpoints)](docs/api.md)
 - [OpenAPI (borrador)](docs/openapi.yaml)
+- [Postman collection](docs/postman_collection.json)
 - [Despliegue (idea a producción)](docs/deployment.md)
 - [Observabilidad](docs/observability.md)
 - [Runbook](docs/runbook.md)
 - [Propuesta OpenSpec](openspec/changes/gestor-de-turnos-mvp/proposal.md)
 - [Diseño OpenSpec](openspec/changes/gestor-de-turnos-mvp/design.md)
 - [Tareas OpenSpec](openspec/changes/gestor-de-turnos-mvp/tasks.md)
+
+## Demo rápida (flujo completo)
+1. Levanta el sistema: `docker compose up --build`
+2. Abre ciudadano: http://localhost:8080/#/ciudadano y crea un turno (servicio, cédula, nombre).
+3. Abre operador: http://localhost:8080/#/operador y pulsa **Llamar siguiente**.
+4. Verifica en ciudadano/pantalla la actualización en tiempo real y el estado `En atención`.
+5. Prueba **Re-llamar**, luego **Atendido** o **Ausente**.
+6. Prueba duplicado: intenta crear otro turno con la misma cédula y mismo servicio (debe rechazar).
+7. Recuperación: consulta el turno por código en la vista ciudadano.
+
+Datos seed: servicios `Información General (A)`, `Recepción de Documentos (B)`; taquillas `Taquilla 1`, `Taquilla 2`.
 
 ## Ejecución local (Paso 1 implementado: scaffold + Docker + seed)
 
