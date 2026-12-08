@@ -1,0 +1,19 @@
+stages:
+  - build
+
+variables:
+  NODE_VERSION: "20"
+
+build:
+  stage: build
+  image: node:20-bookworm-slim
+  script:
+    - cd apps/api && npm install && npm run build
+    - cd ../web && npm install && npm run build
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  cache:
+    paths:
+      - apps/api/node_modules/
+      - apps/web/node_modules/
