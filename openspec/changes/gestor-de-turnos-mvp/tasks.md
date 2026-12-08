@@ -36,10 +36,10 @@
 - [x] Implementar adaptador webhook/Telegram (configurable por env vars).
 
 ### 1.4 Frontend
-- [ ] Vista Ciudadano: solicitud + seguimiento de turno.
-- [ ] Vista Operador: llamar/re-llamar/atender/ausente.
-- [ ] Vista Pantalla pública: últimos llamados y taquilla.
-- [ ] Manejo de reconexión y recuperación por código/cédula.
+- [x] Vista Ciudadano: solicitud + seguimiento de turno.
+- [x] Vista Operador: llamar/re-llamar/atender/ausente.
+- [x] Vista Pantalla pública: últimos llamados y taquilla.
+- [x] Manejo de reconexión/actualización (SSE + polling fallback) y consulta por código.
 
 ### 1.5 Verificación MVP
 - [ ] Prueba E2E manual del flujo completo.

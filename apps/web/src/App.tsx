@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 type View = 'ciudadano' | 'operador' | 'pantalla';
 type Service = { id: string; code: string; name: string; avg_service_minutes: number };
+type Ticket = {
+  ticketNumber: string; status: string; citizenIdNumber: string; citizenName: string;
+  service?: { id: string; code: string; name: string } | null;
+  counter?: { id: string; name: string } | null;
+  position: number | null; peopleAhead: number | null; etaMinutes: number | null;
+};
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000';
 
@@ -9,6 +15,13 @@ function getViewFromHash(): View {
   const h = window.location.hash.replace('#/', '').replace('#', '');
   if (h === 'operador' || h === 'pantalla') return h;
   return 'ciudadano';
+}
+
+async function api(path: string, opts?: RequestInit) {
+  const res = await fetch(`${API_BASE}${path}`, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data?.error?.message || 'Error de API'), { data, status: res.status });
+  return data;
 }
 
 export function App() {
@@ -23,15 +36,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    fetch(`${API_BASE}/healthz`)
-      .then((r) => r.json())
-      .then(() => setApiStatus('API conectada'))
-      .catch(() => setApiStatus('API no disponible (inicia el backend)'));
-
-    fetch(`${API_BASE}/api/services`)
-      .then((r) => r.json())
-      .then((d) => setServices(d.services || []))
-      .catch(() => setServices([]));
+    fetch(`${API_BASE}/healthz`).then(r => r.json()).then(() => setApiStatus('API conectada')).catch(() => setApiStatus('API no disponible'));
+    api('/api/services').then(d => setServices(d.services || [])).catch(() => setServices([]));
   }, []);
 
   return (
@@ -58,59 +64,179 @@ export function App() {
       </main>
 
       <footer className="footer">
-        <span>MVP en construcción — Paso 1: scaffold + Docker + seed</span>
+        <span>MVP funcional — tiempo real + notificaciones</span>
         <span>API: {API_BASE}</span>
       </footer>
     </div>
   );
 }
 
+function useSSE(onEvent: (ev: MessageEvent) => void) {
+  useEffect(() => {
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`${API_BASE}/api/events`);
+      es.onmessage = onEvent;
+      ['queue.updated','ticket.near','ticket.called','ticket.recalled','ticket.served','ticket.missed','ticket.created'].forEach(t => {
+        es?.addEventListener(t, onEvent as any);
+      });
+    } catch {}
+    return () => { es?.close(); };
+  }, []);
+}
+
 function Ciudadano({ services }: { services: Service[] }) {
+  const [serviceId, setServiceId] = useState('');
+  const [cedula, setCedula] = useState('');
+  const [nombre, setNombre] = useState('');
+  const [contacto, setContacto] = useState('');
+  const [ticket, setTicket] = useState<Ticket | null>(null);
+  const [lookup, setLookup] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  async function refreshTicket(code: string) {
+    try { const t = await api(`/api/tickets/${encodeURIComponent(code)}`); setTicket(t); } catch {}
+  }
+
+  useSSE((e) => {
+    if (!ticket) return;
+    // refresh on any relevant event
+    refreshTicket(ticket.ticketNumber);
+  });
+
+  useEffect(() => {
+    if (!ticket) return;
+    const id = setInterval(() => refreshTicket(ticket.ticketNumber), 10000); // fallback polling
+    return () => clearInterval(id);
+  }, [ticket?.ticketNumber]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault(); setErr(''); setMsg('');
+    try {
+      const t = await api('/api/tickets', { method: 'POST', body: JSON.stringify({ serviceId, citizenIdNumber: cedula, citizenName: nombre, contact: contacto || undefined }) });
+      setTicket(t); setMsg(`Turno creado: ${t.ticketNumber}`);
+    } catch (e: any) {
+      setErr(e.message);
+      if (e?.data?.error?.ticket) setTicket(e.data.error.ticket);
+    }
+  }
+
+  async function buscar() {
+    setErr(''); setMsg('');
+    try { const t = await api(`/api/tickets/${encodeURIComponent(lookup.trim())}`); setTicket(t); setMsg('Turno encontrado'); }
+    catch (e: any) { setErr(e.message); }
+  }
+
   return (
     <section>
       <h2>Solicitar turno</h2>
-      <p className="muted">Selecciona el servicio e ingresa tus datos. (Formulario funcional en el siguiente paso)</p>
-      <div className="grid">
+      <form onSubmit={submit} className="grid">
         <label>Servicio
-          <select defaultValue="">
-            <option value="" disabled>Selecciona un servicio</option>
+          <select value={serviceId} onChange={e => setServiceId(e.target.value)} required>
+            <option value="">Selecciona un servicio</option>
             {services.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
           </select>
         </label>
-        <label>Cédula<input placeholder="V-12345678" /></label>
-        <label>Nombre<input placeholder="Nombre y apellido" /></label>
-        <label>Contacto (opcional)<input placeholder="Correo / Telegram" /></label>
+        <label>Cédula<input value={cedula} onChange={e=>setCedula(e.target.value)} placeholder="V-12345678" required /></label>
+        <label>Nombre<input value={nombre} onChange={e=>setNombre(e.target.value)} placeholder="Nombre y apellido" required /></label>
+        <label>Contacto (opcional)<input value={contacto} onChange={e=>setContacto(e.target.value)} placeholder="Correo / Telegram" /></label>
+        <div style={{display:'flex',alignItems:'end'}}><button className="primary" type="submit">Generar turno</button></div>
+      </form>
+
+      <div className="card" style={{marginBottom:12}}>
+        <strong>Consultar turno por código</strong>
+        <div className="actions">
+          <input value={lookup} onChange={e=>setLookup(e.target.value)} placeholder="Ej: A-001" />
+          <button onClick={buscar} type="button">Consultar</button>
+        </div>
       </div>
-      <button className="primary" disabled>Generar turno (próximo paso)</button>
-      <div className="card info">
-        <strong>Estado del turno</strong>
-        <p>Al crear tu turno verás aquí: código (ej. A-014), posición, ETA y estado.</p>
-      </div>
+
+      {msg && <p style={{color:'#0b6e4f', fontWeight:600}}>{msg}</p>}
+      {err && <p style={{color:'#b42318', fontWeight:600}}>{err}</p>}
+
+      {ticket && (
+        <div className="card info">
+          <strong>Tu turno: {ticket.ticketNumber}</strong>
+          <p>Estado: <b>{statusLabel(ticket.status)}</b></p>
+          <p>Servicio: {ticket.service?.name || '-'}</p>
+          <p>Personas delante: {ticket.peopleAhead ?? '-'}</p>
+          <p>ETA estimado: {ticket.etaMinutes ?? '-'} min</p>
+          <p>Taquilla: {ticket.counter?.name || 'Por asignar'}</p>
+          <small className="muted">Se actualiza en tiempo real (SSE) y por polling cada 10s.</small>
+        </div>
+      )}
     </section>
   );
 }
 
 function Operador({ services }: { services: Service[] }) {
+  const [serviceId, setServiceId] = useState('');
+  const [counterId, setCounterId] = useState('ctr_1');
+  const [queue, setQueue] = useState<any>(null);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => { if (services[0] && !serviceId) setServiceId(services[0].id); }, [services]);
+  useEffect(() => {
+    if (serviceId === 'svc_info') setCounterId('ctr_1');
+    if (serviceId === 'svc_docs') setCounterId('ctr_2');
+  }, [serviceId]);
+
+  async function load() {
+    if (!serviceId) return;
+    try { setQueue(await api(`/api/queue?serviceId=${encodeURIComponent(serviceId)}`)); } catch {}
+  }
+  useEffect(() => { load(); }, [serviceId]);
+  useSSE(() => { load(); });
+  useEffect(() => { const id = setInterval(load, 10000); return () => clearInterval(id); }, [serviceId]);
+
+  async function action(fn: () => Promise<any>) {
+    setErr(''); setMsg('');
+    try { const r = await fn(); setMsg(`OK: ${r?.ticket?.ticketNumber || 'acción realizada'}`); await load(); }
+    catch(e:any){ setErr(e.message); await load(); }
+  }
+
+  const current = queue?.current;
   return (
     <section>
       <h2>Panel de operador</h2>
-      <p className="muted">Gestiona la cola de atención por taquilla.</p>
+      <div className="grid">
+        <label>Servicio
+          <select value={serviceId} onChange={e=>setServiceId(e.target.value)}>
+            {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+        <label>Taquilla
+          <select value={counterId} onChange={e=>setCounterId(e.target.value)}>
+            <option value="ctr_1">Taquilla 1</option>
+            <option value="ctr_2">Taquilla 2</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="actions">
+        <button className="primary" onClick={() => action(() => api(`/api/operator/counters/${counterId}/call-next`, {method:'POST'}))}>Llamar siguiente</button>
+        <button onClick={() => current && action(() => api(`/api/operator/tickets/${current.ticketNumber}/recall`, {method:'POST'}))} disabled={!current}>Re-llamar</button>
+        <button onClick={() => current && action(() => api(`/api/operator/tickets/${current.ticketNumber}/serve`, {method:'POST'}))} disabled={!current}>Atendido</button>
+        <button onClick={() => current && action(() => api(`/api/operator/tickets/${current.ticketNumber}/miss`, {method:'POST'}))} disabled={!current}>Ausente</button>
+      </div>
+
+      {msg && <p style={{color:'#0b6e4f', fontWeight:600}}>{msg}</p>}
+      {err && <p style={{color:'#b42318', fontWeight:600}}>{err}</p>}
+
       <div className="grid">
         <div className="card">
-          <strong>Servicios configurados</strong>
-          <ul>
-            {services.length === 0 && <li>Cargando servicios...</li>}
-            {services.map((s) => <li key={s.id}>{s.code} — {s.name} ({s.avg_service_minutes} min prom.)</li>)}
-          </ul>
+          <strong>En atención</strong>
+          <p style={{fontSize:28, margin:'8px 0'}}>{current?.ticketNumber || '—'}</p>
+          <p className="muted">{current?.citizenName || 'Sin turno llamado'} {current?.counter?.name ? `(${current.counter.name})` : ''}</p>
         </div>
         <div className="card">
-          <strong>Acciones (próximo paso)</strong>
-          <div className="actions">
-            <button disabled>Llamar siguiente</button>
-            <button disabled>Re-llamar</button>
-            <button disabled>Atendido</button>
-            <button disabled>Ausente</button>
-          </div>
+          <strong>Cola en espera ({queue?.waiting?.length || 0})</strong>
+          <ul>
+            {(queue?.waiting || []).map((t:any) => <li key={t.ticketNumber}>{t.ticketNumber} — {t.citizenName} <span className="muted">({statusLabel(t.status)})</span></li>)}
+            {!queue?.waiting?.length && <li className="muted">No hay turnos en espera.</li>}
+          </ul>
         </div>
       </div>
     </section>
@@ -118,21 +244,36 @@ function Operador({ services }: { services: Service[] }) {
 }
 
 function Pantalla() {
+  const [display, setDisplay] = useState<any>({ recent: [] });
+  async function load() { try { setDisplay(await api('/api/display')); } catch {} }
+  useEffect(() => { load(); }, []);
+  useSSE(() => { load(); });
+  useEffect(() => { const id = setInterval(load, 10000); return () => clearInterval(id); }, []);
+  const current = (display.recent || []).find((r:any) => r.status === 'CALLED');
   return (
     <section className="display">
       <h2>Pantalla pública</h2>
-      <p className="muted">Últimos turnos llamados por taquilla.</p>
       <div className="display-board">
         <div className="display-now">
           <span className="label">Turno actual</span>
-          <div className="big">A-000</div>
-          <span>Taquilla 1</span>
+          <div className="big">{current?.ticket_number || '—'}</div>
+          <span>{current?.counter_name || 'Taquilla por asignar'}</span>
         </div>
         <div className="card">
           <strong>Últimos llamados</strong>
-          <p className="muted">Se mostrará el historial reciente en tiempo real.</p>
+          <ul>
+            {(display.recent || []).slice(0,8).map((r:any, i:number) => (
+              <li key={i}><b>{r.ticket_number}</b> — {r.counter_name || 'Taquilla'} <span className="muted">({statusLabel(r.status)})</span></li>
+            ))}
+            {!display.recent?.length && <li className="muted">Sin llamados aún.</li>}
+          </ul>
         </div>
       </div>
     </section>
   );
+}
+
+function statusLabel(s: string) {
+  const map: Record<string,string> = { WAITING:'En espera', NEAR:'Próximo', CALLED:'En atención', SERVED:'Atendido', ABSENT:'Ausente', CANCELLED:'Cancelado' };
+  return map[s] || s;
 }
