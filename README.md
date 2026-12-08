@@ -7,6 +7,9 @@ Sistema digital de gestión de turnos para atención ciudadana. Permite solicita
 ## Enlaces
 - GitHub (principal): https://github.com/Migbolivar/gestor-de-turnos
 - GitLab (mirror): https://gitlab.com/Migbolivar/gestor-de-turnos
+- Demo Web (Netlify): https://gestor-de-turnos-fila-cero.netlify.app
+- Demo API (Railway): https://gestor-de-turnos-production-ca4c0202.up.railway.app
+- Health API: https://gestor-de-turnos-production-ca4c0202.up.railway.app/healthz
 
 ## El problema
 En oficinas de atención ciudadana, las filas manuales obligan a las personas a esperar físicamente por horas, generando aglomeraciones y mala experiencia. Este proyecto propone una alternativa digital con trazabilidad, tiempo real y notificaciones.
