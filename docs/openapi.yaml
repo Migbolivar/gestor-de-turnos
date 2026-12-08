@@ -1,0 +1,131 @@
+openapi: 3.0.3
+info:
+  title: Gestor de Turnos API
+  version: 0.1.0
+  description: API borrador para Fila Cero / Gestor de Turnos.
+servers:
+  - url: http://localhost:3000
+paths:
+  /api/services:
+    get:
+      summary: Listar servicios activos
+      responses:
+        '200':
+          description: OK
+  /api/tickets:
+    post:
+      summary: Crear turno
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serviceId, citizenIdNumber, citizenName]
+              properties:
+                serviceId: { type: string }
+                citizenIdNumber: { type: string, example: "V-12345678" }
+                citizenName: { type: string }
+                contact: { type: string }
+      responses:
+        '201': { description: Turno creado }
+        '409': { description: Turno activo duplicado }
+  /api/tickets/{ticketNumber}:
+    get:
+      summary: Consultar turno por código
+      parameters:
+        - in: path
+          name: ticketNumber
+          required: true
+          schema: { type: string, example: "A-014" }
+      responses:
+        '200': { description: OK }
+        '404': { description: No encontrado }
+  /api/tickets/active:
+    get:
+      summary: Recuperar turno activo por cédula y servicio
+      parameters:
+        - in: query
+          name: citizenIdNumber
+          required: true
+          schema: { type: string }
+        - in: query
+          name: serviceId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /api/queue:
+    get:
+      summary: Ver cola por servicio
+      parameters:
+        - in: query
+          name: serviceId
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /api/display:
+    get:
+      summary: Vista de pantalla pública
+      responses:
+        '200': { description: OK }
+  /api/operator/counters/{counterId}/call-next:
+    post:
+      summary: Llamar siguiente turno
+      parameters:
+        - in: path
+          name: counterId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /api/operator/tickets/{ticketNumber}/recall:
+    post:
+      summary: Re-llamar turno
+      parameters:
+        - in: path
+          name: ticketNumber
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /api/operator/tickets/{ticketNumber}/serve:
+    post:
+      summary: Marcar turno atendido
+      parameters:
+        - in: path
+          name: ticketNumber
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /api/operator/tickets/{ticketNumber}/miss:
+    post:
+      summary: Marcar turno ausente
+      parameters:
+        - in: path
+          name: ticketNumber
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /api/events:
+    get:
+      summary: Stream SSE de eventos
+      responses:
+        '200': { description: text/event-stream }
+  /healthz:
+    get:
+      summary: Liveness
+      responses:
+        '200': { description: OK }
+  /readyz:
+    get:
+      summary: Readiness
+      responses:
+        '200': { description: OK }
+  /metrics:
+    get:
+      summary: Métricas Prometheus
+      responses:
+        '200': { description: OK }
