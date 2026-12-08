@@ -65,3 +65,16 @@ Secretos: guardados en GitHub Secrets / GitLab CI Variables (nunca en repo).
 - `origin`: GitHub
 - `gitlab`: GitLab
 - Push a ambos remotos en cada hito para mantener historial sincronizado.
+
+## Configuración de mirror (GitHub -> GitLab)
+```bash
+# una vez
+git remote add gitlab https://gitlab.com/Migbolivar/gestor-de-turnos.git
+
+# push a ambos
+git push origin main
+git push gitlab main
+```
+
+> Para automatizar mirror en CI, usar un secret `GITLAB_TOKEN` (nunca commitear tokens).
+> Ejemplo (GitHub Actions): configurar remote con `https://oauth2:${GITLAB_TOKEN}@gitlab.com/Migbolivar/gestor-de-turnos.git` solo en runtime del workflow.
