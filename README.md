@@ -2,7 +2,7 @@
 
 Sistema digital de gestión de turnos para atención ciudadana. Permite solicitar turnos, visualizar el avance de la cola en tiempo real y recibir notificaciones cuando el turno se aproxima.
 
-> **Estado del repo:** fase de documentación y validación (OpenSpec). No incluye implementación de código en esta entrega.
+> **Estado del repo:** MVP en implementación. Paso 1 (scaffold+Docker+seed) y Paso 2 (API núcleo de turnos/cola/operador) completados.
 
 ## Enlaces
 - GitHub (principal): https://github.com/Migbolivar/gestor-de-turnos

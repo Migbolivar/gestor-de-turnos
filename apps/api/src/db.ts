@@ -52,6 +52,24 @@ function migrate(db: DB) {
 
     CREATE INDEX IF NOT EXISTS idx_tickets_service_status ON tickets(service_id, status);
     CREATE INDEX IF NOT EXISTS idx_tickets_citizen_service ON tickets(citizen_id_number, service_id);
+
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL REFERENCES tickets(id),
+      event_type TEXT NOT NULL,
+      payload TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL REFERENCES tickets(id),
+      channel TEXT NOT NULL,
+      type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      sent_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifications_ticket_type ON notifications(ticket_id, type);
   `);
 }
 

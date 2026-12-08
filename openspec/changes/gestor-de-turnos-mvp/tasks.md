@@ -18,12 +18,12 @@
 - [x] Crear `docker-compose.yml` (api, web, volumen DB) y `.env.example` real.
 
 ### 1.2 Backend y datos
-- [x] Modelar DB base (services, counters, tickets) + migración inicial.
+- [x] Modelar DB base (services, counters, tickets, events, notifications) + migración inicial.
 - [x] Implementar seed (≥2 servicios, ≥2 taquillas).
-- [ ] Implementar `POST /api/tickets` con anti-duplicado cédula+servicio activo.
-- [ ] Implementar consultas de ticket/cola/pantalla (`GET /api/tickets/{code}`, `/api/queue`, `/api/display`).
-- [ ] Implementar acciones operador (call-next, recall, serve, miss).
-- [ ] Calcular posición y ETA dinámico.
+- [x] Implementar `POST /api/tickets` con anti-duplicado cédula+servicio activo.
+- [x] Implementar consultas de ticket/cola/pantalla (`GET /api/tickets/{code}`, `/api/queue`, `/api/display`, `/api/tickets/active`).
+- [x] Implementar acciones operador (call-next, recall, serve, miss).
+- [x] Calcular posición y ETA dinámico.
 - [ ] Implementar `POST /api/tickets` con anti-duplicado cédula+servicio activo.
 - [ ] Implementar consultas de ticket/cola/pantalla (`GET /api/tickets/{code}`, `/api/queue`, `/api/display`).
 - [ ] Implementar acciones operador (call-next, recall, serve, miss).
