@@ -10,6 +10,7 @@ services:
       DATABASE_URL: file:/app/data/gestor_turnos.db
       CORS_ORIGIN: "true"
       NOTIFY_NEAR_TURNS: ${NOTIFY_NEAR_TURNS:-3}
+      SENTRY_DSN: ${SENTRY_DSN:-}
     volumes:
       - api_data:/app/data
     ports:
@@ -25,6 +26,7 @@ services:
       context: ./apps/web
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:3000}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     container_name: gestor-turnos-web
     depends_on:
       api:

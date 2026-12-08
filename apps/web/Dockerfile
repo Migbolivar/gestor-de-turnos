@@ -5,7 +5,9 @@ RUN npm install
 COPY tsconfig.json vite.config.ts index.html ./
 COPY src ./src
 ARG VITE_API_URL=http://localhost:3000
+ARG VITE_SENTRY_DSN=
 ENV VITE_API_URL=$VITE_API_URL
+ENV VITE_SENTRY_DSN=$VITE_SENTRY_DSN
 RUN npm run build
 
 FROM nginx:1.27-alpine

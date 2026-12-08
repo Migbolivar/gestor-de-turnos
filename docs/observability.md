@@ -35,13 +35,27 @@ Mínimas:
 - OpenTelemetry SDK.
 - Export OTLP a Grafana Cloud (free tier) o collector local.
 
-## Alertas (free tier)
-- **UptimeRobot / Better Stack:** alerta si `/healthz` falla o latencia alta.
-- **Sentry:** alerta por errores 5xx/excepciones.
-- **Umbrales sugeridos:**
-  - API down > 2 min
-  - tasa 5xx > 5% por 5 min
-  - fallos de notificación consecutivos
+## Sentry (errores) — implementado por env var
+- API: definir `SENTRY_DSN` (runtime). Activa captura de excepciones en Fastify.
+- Web: definir `VITE_SENTRY_DSN` **al momento del build** (Vite lo incrusta). Requiere rebuild para activarlo/desactivarlo.
+- Sin DSN, la app funciona igual (Sentry queda desactivado).
+
+## Monitoreo de uptime (configurar en servicio externo)
+### Opción A: UptimeRobot (free)
+1. Crear monitor tipo **HTTP(s)**.
+2. URL: `https://<TU-API>/healthz`
+3. Intervalo: 5 min (free).
+4. Alerta por email/Telegram/Slack cuando no retorne 200.
+
+### Opción B: Better Stack Uptime (free tier)
+1. Crear monitor HTTP para `https://<TU-API>/healthz`.
+2. (Opcional) segundo monitor para la web: `https://<TU-WEB>/`.
+3. Configurar canal de alerta (email/Slack).
+
+### Umbrales sugeridos
+- API down > 2 min
+- tasa 5xx > 5% por 5 min
+- fallos de notificación consecutivos
 
 ## Dashboards (mínimo)
 - Turnos creados vs atendidos por hora.

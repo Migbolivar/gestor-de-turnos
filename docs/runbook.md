@@ -13,6 +13,12 @@ docker compose up --build
 - UI operador: `/operador`
 - Pantalla pública: `/pantalla`
 
+## Observabilidad en producción (paso 6)
+1. **Sentry (errores):** crear proyecto en Sentry y configurar `SENTRY_DSN` (API) y `VITE_SENTRY_DSN` (web build). Sin DSN no afecta.
+2. **UptimeRobot:** crear monitor HTTP a `https://<API>/healthz` (intervalo 5 min) y alerta por email.
+3. **Better Stack (alternativa):** crear monitor HTTP a `https://<API>/healthz` y otro a `https://<WEB>/`.
+4. Verificar alerta forzando un fallo (ej. pausar servicio) y restaurar.
+
 ## Smoke test funcional
 1. Crear turno en servicio A (cédula + nombre).
 2. Confirmar código, posición y ETA.

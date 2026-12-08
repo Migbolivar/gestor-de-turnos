@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import * as Sentry from '@sentry/node';
 import cors from '@fastify/cors';
 import { openDb, getSeedSummary } from './db.js';
 import {
@@ -17,6 +18,19 @@ const NEAR_TURNS = Number(process.env.NOTIFY_NEAR_TURNS || 3);
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: CORS_ORIGIN === 'true' ? true : CORS_ORIGIN });
+
+if (process.env.SENTRY_DSN) {
+  Sentry.init({
+    dsn: process.env.SENTRY_DSN,
+    environment: process.env.NODE_ENV || 'development',
+  });
+  app.setErrorHandler((error, _req, reply) => {
+    Sentry.captureException(error);
+    app.log.error(error);
+    reply.status(500).send({ error: { code: 'INTERNAL_ERROR', message: 'Error interno' } });
+  });
+  app.log.info('Sentry enabled');
+}
 
 const db = openDb(DATABASE_URL);
 

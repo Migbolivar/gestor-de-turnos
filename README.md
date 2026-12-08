@@ -2,7 +2,7 @@
 
 Sistema digital de gestión de turnos para atención ciudadana. Permite solicitar turnos, visualizar el avance de la cola en tiempo real y recibir notificaciones cuando el turno se aproxima.
 
-> **Estado del repo:** MVP funcional implementado (Pasos 1-5). Pendiente: validación final de `docker compose up --build` en una máquina con Docker.
+> **Estado del repo:** MVP funcional implementado + demo desplegado + CI + observabilidad mínima (Sentry por env var, health/metrics, guía uptime). Pendiente: validación final de `docker compose up --build` en una máquina con Docker y guion/demo 3-5 min.
 
 ## Enlaces
 - GitHub (principal): https://github.com/Migbolivar/gestor-de-turnos
