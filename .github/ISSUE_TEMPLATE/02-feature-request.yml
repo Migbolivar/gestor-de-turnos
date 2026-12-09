@@ -1,0 +1,44 @@
+name: Feature Request
+description: Suggest a new feature or improvement
+title: "[Feature] "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of the requested feature.
+      placeholder: "I'd like to be able to..."
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact
+      description: Who does this affect?
+      enum: ["Citizen (end user)", "Operator", "System admin", "All"]
+      default: "All"
+    validations:
+      required: true
+  - type: input
+    id: priority
+    attributes:
+      label: Priority
+      description: Low / Medium / High
+      placeholder: "Medium"
+    validations:
+      required: false
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use Case
+      description: Explain why this feature is needed.
+      placeholder: "This would help because..."
+    validations:
+      required: true
+  - type: input
+    id: alternative
+    attributes:
+      label: Is there an alternative way to achieve this?
+      description: Describe any workarounds you've tried.
+      placeholder: "Currently I..."
