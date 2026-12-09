@@ -44,7 +44,6 @@ export function App() {
     <div className="app">
       <header className="header">
         <div>
-          <p className="eyebrow">Fila Cero</p>
           <h1>Gestor de Turnos</h1>
           <p className="sub">Sistema digital de gestión de turnos para atención ciudadana</p>
         </div>
