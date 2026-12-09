@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DB } from './db.js';
+import { validateOrThrow, validateTicketCreate } from './validators.js';
 
 export type TicketStatus = 'WAITING' | 'NEAR' | 'CALLED' | 'SERVED' | 'ABSENT' | 'CANCELLED';
 const ACTIVE = ['WAITING', 'NEAR', 'CALLED'] as const;
@@ -110,6 +111,9 @@ export function refreshNearStatuses(db: DB, serviceId: string, nearTurns: number
 }
 
 export function createTicket(db: DB, input: { serviceId: string; citizenIdNumber: string; citizenName: string; contact?: string }, nearTurns: number) {
+  // Fail-fast validation using dedicated validator (nodebestpractices #2.11)
+  validateOrThrow(validateTicketCreate, input);
+
   const service = getService(db, input.serviceId);
   if (!service) return { error: { status: 400, code: 'VALIDATION_ERROR', message: 'Servicio inválido o inactivo' } } as const;
   const citizenIdNumber = normalizeCedula(input.citizenIdNumber || '');

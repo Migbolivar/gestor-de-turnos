@@ -1,6 +1,8 @@
 import Fastify from 'fastify';
 import * as Sentry from '@sentry/node';
 import cors from '@fastify/cors';
+import Ajv from 'ajv';
+import addFormats from 'ajv-formats';
 import { openDb, getSeedSummary } from './db.js';
 import {
   createTicket, getTicketByNumber, getActiveTicketByCitizen,
@@ -9,6 +11,7 @@ import {
 } from './tickets.js';
 import { bus } from './events.js';
 import { notifyNear, notifyCalled } from './notify.js';
+import { validateOrThrow, validateTicketCreate, validateTicketByCode, validateQueue, validateOperatorAction } from './validators.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -16,9 +19,26 @@ const DATABASE_URL = process.env.DATABASE_URL || 'file:./data/gestor_turnos.db';
 const CORS_ORIGIN = process.env.CORS_ORIGIN || true;
 const NEAR_TURNS = Number(process.env.NOTIFY_NEAR_TURNS || 3);
 
+// Ajv for input validation (fail-fast principle) - nodebestpractices #2.11
+// Uses the Ajv instance from validators.ts via validateOrThrow
+/** Validation schemas for API endpoints */
+const ticketCreateSchema = {
+  type: 'object',
+  properties: {
+    service_id: { type: 'string', minLength: 1 },
+    citizen_id_number: { type: 'string', minLength: 1 },
+    citizen_name: { type: 'string', minLength: 1 },
+    contact: { type: 'string', nullable: true, default: null },
+  },
+  required: ['service_id', 'citizen_id_number', 'citizen_name'],
+  additionalProperties: false,
+};
+
+/** Fastify instance */
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: CORS_ORIGIN === 'true' ? true : CORS_ORIGIN });
 
+// Sentry initialization
 if (process.env.SENTRY_DSN) {
   Sentry.init({
     dsn: process.env.SENTRY_DSN,
@@ -27,12 +47,22 @@ if (process.env.SENTRY_DSN) {
   app.setErrorHandler((error, _req, reply) => {
     Sentry.captureException(error);
     app.log.error(error);
-    reply.status(500).send({ error: { code: 'INTERNAL_ERROR', message: 'Error interno' } });
+    // Fallback error handling without handleAppError
+    const appError = error as { statusCode?: number; code?: string; message?: unknown };
+    const status = appError.statusCode ?? 500;
+    reply.status(status).send({ error: { code: appError.code ?? 'INTERNAL_ERROR', message: String(appError.message ?? 'Error interno') } });
   });
   app.log.info('Sentry enabled');
 }
 
+/** DB connection */
 const db = openDb(DATABASE_URL);
+
+// Catch unhandled promise rejections (nodebestpractices #2.10)
+process.on('unhandledRejection', (reason: any) => {
+  app.log.error({ reason }, 'Unhandled promise rejection');
+  // Do not crash the process, just log and keep running
+});
 
 async function emitNearForService(serviceId: string) {
   const candidates = getNearCandidates(db, serviceId, NEAR_TURNS);
@@ -80,11 +110,13 @@ app.get('/api/services', async () => ({ services: listServices(db) }));
 app.get('/api/seed', async () => getSeedSummary(db));
 
 app.post('/api/tickets', async (req, reply) => {
-  const body = (req.body || {}) as any;
+  // Validate input using Ajv (nodebestpractices #2.11)
+  validateOrThrow(validateTicketCreate, req.body as any);
+  const body = req.body as { serviceId: string; citizenIdNumber: string; citizenName: string; contact?: string };
   const result = createTicket(db, {
-    serviceId: String(body.serviceId || ''),
-    citizenIdNumber: String(body.citizenIdNumber || ''),
-    citizenName: String(body.citizenName || ''),
+    serviceId: String(body.serviceId),
+    citizenIdNumber: String(body.citizenIdNumber),
+    citizenName: String(body.citizenName),
     contact: body.contact ? String(body.contact) : undefined
   }, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
@@ -96,16 +128,20 @@ app.post('/api/tickets', async (req, reply) => {
 });
 
 app.get('/api/tickets/:ticketNumber', async (req, reply) => {
+  // Validate input using Ajv (nodebestpractices #2.11)
   const { ticketNumber } = req.params as { ticketNumber: string };
+  validateOrThrow(validateTicketByCode, { code: ticketNumber });
   const ticket = getTicketByNumber(db, ticketNumber);
   if (!ticket) return reply.status(404).send({ error: { code: 'TICKET_NOT_FOUND', message: 'Turno no encontrado' } });
   return ticket;
 });
 
 app.get('/api/tickets/active', async (req, reply) => {
-  const q = req.query as any;
-  const citizenIdNumber = String(q.citizenIdNumber || '');
-  const serviceId = String(q.serviceId || '');
+  // Validate input using Ajv (nodebestpractices #2.11)
+  const { serviceId: serviceIdQuery, citizenIdNumber: citizenIdNumberQuery } = req.query as { serviceId: string; citizenIdNumber: string };
+  validateOrThrow(validateQueue, { service_id: serviceIdQuery || '' });
+  const citizenIdNumber = citizenIdNumberQuery || '';
+  const serviceId = serviceIdQuery || '';
   if (!citizenIdNumber || !serviceId) return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'citizenIdNumber y serviceId son obligatorios' } });
   const ticket = getActiveTicketByCitizen(db, citizenIdNumber, serviceId);
   if (!ticket) return reply.status(404).send({ error: { code: 'TICKET_NOT_FOUND', message: 'No hay turno activo' } });
@@ -123,7 +159,9 @@ app.get('/api/queue', async (req, reply) => {
 app.get('/api/display', async () => getDisplay(db));
 
 app.post('/api/operator/counters/:counterId/call-next', async (req, reply) => {
+  // Validate input using Ajv (nodebestpractices #2.11)
   const { counterId } = req.params as { counterId: string };
+  validateOrThrow(validateOperatorAction, { ticketNumber: counterId });
   const result = callNext(db, counterId, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
   const r = result as any;
@@ -135,7 +173,9 @@ app.post('/api/operator/counters/:counterId/call-next', async (req, reply) => {
 });
 
 app.post('/api/operator/tickets/:ticketNumber/recall', async (req, reply) => {
+  // Validate input using Ajv (nodebestpractices #2.11)
   const { ticketNumber } = req.params as { ticketNumber: string };
+  validateOrThrow(validateOperatorAction, { ticketNumber });
   const result = recallTicket(db, ticketNumber);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
   const r = result as any;
@@ -214,3 +254,4 @@ try {
   app.log.error(err);
   process.exit(1);
 }
+
