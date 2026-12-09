@@ -245,6 +245,8 @@ export function recallTicket(db: DB, ticketNumber: string) {
   if (!row) return { error: { status: 404, code: 'TICKET_NOT_FOUND', message: 'Turno no encontrado' } } as const;
   if (row.status !== 'CALLED') return { error: { status: 409, code: 'INVALID_STATE', message: 'Solo se puede re-llamar un turno en atención' } } as const;
   recordEvent(db, row.id, 'RECALLED', { counterId: row.counter_id });
+  const ts = now();
+  db.prepare(`UPDATE tickets SET status='NEAR', updated_at=? WHERE id=?`).run(ts, row.id);
   const updated = db.prepare('SELECT * FROM tickets WHERE id = ?').get(row.id) as TicketRow;
   return { ticket: shapeTicket(db, updated) } as const;
 }

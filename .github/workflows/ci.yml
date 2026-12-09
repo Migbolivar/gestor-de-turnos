@@ -30,6 +30,10 @@ jobs:
         working-directory: apps/api
         run: npm run build
 
+      - name: Test API
+        working-directory: apps/api
+        run: npm test -- --ci --coverage
+
       - name: Install Web deps
         working-directory: apps/web
         run: npm install

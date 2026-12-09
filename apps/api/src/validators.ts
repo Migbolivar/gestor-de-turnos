@@ -13,16 +13,16 @@ addFormats(ajv);
 /* eslint-enable @typescript-eslint/no-explicit-any */
 /* eslint-enable @typescript-eslint/no-unused-vars */
 
-/** Schema for ticket creation */
+/** Schema for ticket creation (camelCase per OpenAPI contract + frontend) */
 const ticketCreateSchema = {
   type: 'object',
   properties: {
-    service_id: { type: 'string', minLength: 1 },
-    citizen_id_number: { type: 'string', minLength: 1 },
-    citizen_name: { type: 'string', minLength: 1 },
+    serviceId: { type: 'string', minLength: 1 },
+    citizenIdNumber: { type: 'string', minLength: 1 },
+    citizenName: { type: 'string', minLength: 1 },
     contact: { type: 'string', nullable: true },
   },
-  required: ['service_id', 'citizen_id_number', 'citizen_name'],
+  required: ['serviceId', 'citizenIdNumber', 'citizenName'],
   additionalProperties: false,
 };
 
@@ -36,13 +36,13 @@ const ticketByCodeSchema = {
   additionalProperties: false,
 };
 
-/** Schema for queue query */
+/** Schema for queue query (camelCase `serviceId` per OpenAPI contract) */
 const queueSchema = {
   type: 'object',
   properties: {
-    service_id: { type: 'string', minLength: 1 },
+    serviceId: { type: 'string', minLength: 1 },
   },
-  required: false,
+  required: ['serviceId'],
   additionalProperties: false,
 };
 
@@ -109,7 +109,10 @@ export function validateOperatorAction(data: any) {
 export function validateOrThrow<T>(validator: (data: any) => { valid: boolean; failures: any }, data: T): T {
   const result = validator(data);
   if (!result.valid) {
-    throw new Error('Datos de entrada inválidos');
+    const err = new Error('Datos de entrada inválidos') as Error & { statusCode?: number; code?: string };
+    err.statusCode = 400;
+    err.code = 'VALIDATION_ERROR';
+    throw err;
   }
   return data;
 }
