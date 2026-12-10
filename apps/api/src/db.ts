@@ -16,6 +16,13 @@ export function openDb(dbUrl: string): DB {
   return db;
 }
 
+/** Additive migration for databases created before a column existed. */
+export function ensureColumn(db: DB, table: string, column: string, definition: string) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (columns.some((c) => c.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
 function migrate(db: DB) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS services (
@@ -47,7 +54,8 @@ function migrate(db: DB) {
       created_at TEXT NOT NULL,
       called_at TEXT,
       served_at TEXT,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      lookup_pin TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_tickets_service_status ON tickets(service_id, status);
@@ -71,6 +79,9 @@ function migrate(db: DB) {
     );
     CREATE INDEX IF NOT EXISTS idx_notifications_ticket_type ON notifications(ticket_id, type);
   `);
+
+  // Additive migration for existing databases: add lookup_pin column if missing
+  ensureColumn(db, 'tickets', 'lookup_pin', 'TEXT');
 }
 
 function seed(db: DB) {

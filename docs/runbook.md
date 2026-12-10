@@ -3,8 +3,12 @@
 ## Arranque local (objetivo MVP)
 ```bash
 cp .env.example .env
+openssl rand -hex 32   # pega el valor en OPERATOR_TOKEN dentro de .env
 docker compose up --build
 ```
+
+> Sin `OPERATOR_TOKEN`, compose se niega a arrancar y la API rechaza las
+> acciones de operador con `401 UNAUTHORIZED` (fail closed).
 
 ## Verificación rápida
 - API viva: `GET /healthz`

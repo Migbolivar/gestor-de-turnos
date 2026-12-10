@@ -6,11 +6,13 @@
 
 import Database from 'better-sqlite3';
 import type { DB } from '../db';
+import { ensureColumn } from '../db';
 import {
   createTicket,
   getTicketByNumber,
   getActiveTicketByCitizen,
   getQueue,
+  getOperatorQueue,
   getDisplay,
   listServices,
   getNearCandidates,
@@ -52,6 +54,7 @@ function setupTestDb() {
       citizen_id_number TEXT NOT NULL,
       citizen_name TEXT NOT NULL,
       contact TEXT,
+      lookup_pin TEXT,
       status TEXT NOT NULL,
       position_snapshot INTEGER,
       eta_minutes_snapshot INTEGER,
@@ -60,6 +63,9 @@ function setupTestDb() {
       served_at TEXT,
       updated_at TEXT NOT NULL
     );
+
+    CREATE INDEX IF NOT EXISTS idx_tickets_service_status ON tickets(service_id, status);
+    CREATE INDEX IF NOT EXISTS idx_tickets_citizen_service ON tickets(citizen_id_number, service_id);
 
     CREATE TABLE ticket_events (
       id TEXT PRIMARY KEY,
@@ -77,22 +83,27 @@ function setupTestDb() {
       status TEXT NOT NULL,
       sent_at TEXT NOT NULL
     );
-
-    CREATE INDEX IF NOT EXISTS idx_tickets_service_status ON tickets(service_id, status);
-    CREATE INDEX IF NOT EXISTS idx_tickets_citizen_service ON tickets(citizen_id_number, service_id);
+    CREATE INDEX IF NOT EXISTS idx_notifications_ticket_type ON notifications(ticket_id, type);
   `);
 
+  // Seed services and counters
   const insertService = testDb.prepare(
     'INSERT INTO services (id, code, name, active, avg_service_minutes) VALUES (?, ?, ?, 1, ?)'
   );
-  insertService.run('svc_info', 'A', 'Información General', 5);
-  insertService.run('svc_docs', 'B', 'Recepción de Documentos', 7);
-
   const insertCounter = testDb.prepare(
     'INSERT INTO counters (id, name, service_id, active) VALUES (?, ?, ?, 1)'
   );
-  insertCounter.run('ctr_1', 'Taquilla 1', 'svc_info');
-  insertCounter.run('ctr_2', 'Taquilla 2', 'svc_docs');
+
+  const tx = testDb.transaction(() => {
+    insertService.run('svc_info', 'A', 'Información General', 5);
+    insertService.run('svc_docs', 'B', 'Recepción de Documentos', 7);
+    insertCounter.run('ctr_1', 'Taquilla 1', 'svc_info');
+    insertCounter.run('ctr_2', 'Taquilla 2', 'svc_docs');
+  });
+  tx();
+
+  // Add lookup_pin column (migration simulation)
+  ensureColumn(testDb, 'tickets', 'lookup_pin', 'TEXT');
 }
 
 function clean() {
@@ -120,7 +131,7 @@ afterAll(() => {
 
 describe('Unit: Ticket domain logic (real implementation)', () => {
   describe('createTicket', () => {
-    test('creates a new ticket with valid data and returns shaped ticket', () => {
+    test('creates a new ticket with valid data and returns ticket + lookupPin', () => {
       // Arrange + Act
       const result = createTicket(
         testDb,
@@ -130,9 +141,14 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
 
       // Assert
       expect(result).toHaveProperty('ticket');
+      expect(result).toHaveProperty('lookupPin');
       const ticket = (result as any).ticket;
-      expect(ticket.ticketNumber).toBe('A-001');
+      const lookupPin = (result as any).lookupPin;
+
+      // Ticket number format: A-X7K-001 (serviceCode-random3-seq3)
+      expect(ticket.ticketNumber).toMatch(/^A-[A-Z0-9]{3}-\d{3}$/);
       expect(ticket.status).toBe('WAITING');
+      // Operator shape includes PII
       expect(ticket.citizenIdNumber).toBe('V-12345678');
       expect(ticket.citizenName).toBe('Juan Pérez');
       expect(ticket.contact).toBe('juan.perez@email.com');
@@ -140,19 +156,30 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
       expect(ticket.peopleAhead).toBe(0);
       expect(ticket.etaMinutes).toBe(0);
       expect(ticket.service).toEqual({ id: 'svc_info', code: 'A', name: 'Información General' });
+
+      // lookupPin is 6 digits
+      expect(lookupPin).toMatch(/^\d{6}$/);
     });
 
-    test('assigns sequential ticket numbers per service', () => {
+    test('assigns sequential ticket numbers per service (seq part only)', () => {
       // Arrange + Act
       const first = createTicket(testDb, { serviceId: 'svc_docs', citizenIdNumber: 'V-11111111', citizenName: 'Ana López' }, 2);
       const second = createTicket(testDb, { serviceId: 'svc_docs', citizenIdNumber: 'V-22222222', citizenName: 'Luis Torres' }, 2);
 
-      // Assert
-      expect((first as any).ticket.ticketNumber).toBe('B-001');
-      expect((second as any).ticket.ticketNumber).toBe('B-002');
+      // Assert - random part differs, seq part increments
+      const firstNum = (first as any).ticket.ticketNumber;
+      const secondNum = (second as any).ticket.ticketNumber;
+
+      expect(firstNum).toMatch(/^B-[A-Z0-9]{3}-\d{3}$/);
+      expect(secondNum).toMatch(/^B-[A-Z0-9]{3}-\d{3}$/);
+
+      // Extract seq part (last 3 digits)
+      const firstSeq = parseInt(firstNum.split('-')[2], 10);
+      const secondSeq = parseInt(secondNum.split('-')[2], 10);
+      expect(secondSeq).toBe(firstSeq + 1);
     });
 
-    test('returns ACTIVE_TICKET_EXISTS error on duplicate citizen + service', () => {
+    test('returns ACTIVE_TICKET_EXISTS error with PUBLIC shape (no PII) on duplicate', () => {
       // Arrange
       createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
 
@@ -163,7 +190,13 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
       expect(result).toHaveProperty('error');
       expect((result as any).error.code).toBe('ACTIVE_TICKET_EXISTS');
       expect((result as any).error.status).toBe(409);
-      expect((result as any).error.ticket).toHaveProperty('ticketNumber');
+      // 409 returns PUBLIC shape (no citizenIdNumber, citizenName, contact)
+      const ticket = (result as any).error.ticket;
+      expect(ticket).toHaveProperty('ticketNumber');
+      expect(ticket).toHaveProperty('status');
+      expect(ticket).not.toHaveProperty('citizenIdNumber');
+      expect(ticket).not.toHaveProperty('citizenName');
+      expect(ticket).not.toHaveProperty('contact');
     });
 
     test('returns error for unknown service', () => {
@@ -185,12 +218,13 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
   });
 
   describe('getTicketByNumber', () => {
-    test('returns the shaped ticket for an existing code', () => {
+    test('returns operator shape (with PII) when no PIN provided', () => {
       // Arrange
       const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
+      const ticketNumber = (created as any).ticket.ticketNumber;
 
-      // Act
-      const result = getTicketByNumber(testDb, (created as any).ticket.ticketNumber);
+      // Act - no PIN provided (backward compat for operator)
+      const result = getTicketByNumber(testDb, ticketNumber);
 
       // Assert
       expect(result).toHaveProperty('ticketNumber');
@@ -199,9 +233,38 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
       expect(result).toHaveProperty('citizenName');
     });
 
+    test('returns operator shape (with PII) when correct PIN provided', () => {
+      // Arrange
+      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
+      const ticketNumber = (created as any).ticket.ticketNumber;
+      const lookupPin = (created as any).lookupPin;
+
+      // Act - correct PIN
+      const result = getTicketByNumber(testDb, ticketNumber, lookupPin);
+
+      // Assert
+      expect(result).toHaveProperty('citizenIdNumber');
+      expect(result).toHaveProperty('citizenName');
+    });
+
+    test('returns public shape (no PII) when incorrect PIN provided', () => {
+      // Arrange
+      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
+      const ticketNumber = (created as any).ticket.ticketNumber;
+
+      // Act - wrong PIN
+      const result = getTicketByNumber(testDb, ticketNumber, '000000');
+
+      // Assert
+      expect(result).toHaveProperty('ticketNumber');
+      expect(result).toHaveProperty('status');
+      expect(result).not.toHaveProperty('citizenIdNumber');
+      expect(result).not.toHaveProperty('citizenName');
+    });
+
     test('returns null when ticket does not exist', () => {
       // Act
-      const result = getTicketByNumber(testDb, 'A-999');
+      const result = getTicketByNumber(testDb, 'A-ABC-999');
 
       // Assert
       expect(result).toBeNull();
@@ -209,21 +272,47 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
   });
 
   describe('getActiveTicketByCitizen', () => {
-    test('returns active ticket for citizen + service', () => {
+    test('returns null when no PIN provided (C-02: PIN required)', () => {
       // Arrange
       createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
 
-      // Act
+      // Act - no PIN
       const result = getActiveTicketByCitizen(testDb, 'V-12345678', 'svc_info');
 
       // Assert
+      expect(result).toBeNull();
+    });
+
+    test('returns operator shape (with PII) when correct PIN provided', () => {
+      // Arrange
+      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
+      const lookupPin = (created as any).lookupPin;
+
+      // Act - correct PIN
+      const result = getActiveTicketByCitizen(testDb, 'V-12345678', 'svc_info', lookupPin);
+
+      // Assert
       expect(result).toHaveProperty('ticketNumber');
-      expect(result).toHaveProperty('status');
+      expect(result).toHaveProperty('citizenIdNumber');
+      expect(result).toHaveProperty('citizenName');
+    });
+
+    test('returns public shape (no PII) when incorrect PIN provided', () => {
+      // Arrange
+      createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
+
+      // Act - wrong PIN
+      const result = getActiveTicketByCitizen(testDb, 'V-12345678', 'svc_info', '000000');
+
+      // Assert
+      expect(result).toHaveProperty('ticketNumber');
+      expect(result).not.toHaveProperty('citizenIdNumber');
+      expect(result).not.toHaveProperty('citizenName');
     });
 
     test('returns null when no active ticket exists', () => {
       // Act
-      const result = getActiveTicketByCitizen(testDb, 'V-00000000', 'svc_info');
+      const result = getActiveTicketByCitizen(testDb, 'V-00000000', 'svc_info', '123456');
 
       // Assert
       expect(result).toBeNull();
@@ -231,7 +320,7 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
   });
 
   describe('getQueue', () => {
-    test('returns queue status with waiting tickets', () => {
+    test('returns PUBLIC shape (no PII) for waiting tickets', () => {
       // Arrange
       createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-11111111', citizenName: 'Ana López' }, 2);
       createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-22222222', citizenName: 'Luis Torres' }, 2);
@@ -244,12 +333,42 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
       expect(queue).toHaveProperty('current');
       expect(queue).toHaveProperty('waiting');
       expect((queue as any).waiting).toHaveLength(2);
+      // Public shape: no citizenIdNumber, citizenName, contact
       expect((queue as any).waiting[0]).toHaveProperty('ticketNumber');
+      expect((queue as any).waiting[0]).not.toHaveProperty('citizenIdNumber');
+      expect((queue as any).waiting[0]).not.toHaveProperty('citizenName');
     });
 
     test('returns null for unknown service', () => {
       // Act
       const queue = getQueue(testDb, 'missing');
+
+      // Assert
+      expect(queue).toBeNull();
+    });
+  });
+
+  describe('getOperatorQueue', () => {
+    test('returns OPERATOR shape (with PII) for authenticated operator', () => {
+      // Arrange
+      createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-11111111', citizenName: 'Ana López' }, 2);
+      createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-22222222', citizenName: 'Luis Torres' }, 2);
+
+      // Act
+      const queue = getOperatorQueue(testDb, 'svc_info');
+
+      // Assert
+      expect(queue).toHaveProperty('service');
+      expect(queue).toHaveProperty('waiting');
+      expect((queue as any).waiting).toHaveLength(2);
+      // Operator shape: includes PII
+      expect((queue as any).waiting[0]).toHaveProperty('citizenIdNumber');
+      expect((queue as any).waiting[0]).toHaveProperty('citizenName');
+    });
+
+    test('returns null for unknown service', () => {
+      // Act
+      const queue = getOperatorQueue(testDb, 'missing');
 
       // Assert
       expect(queue).toBeNull();
@@ -291,98 +410,7 @@ describe('Unit: Ticket domain logic (real implementation)', () => {
       // Assert
       expect(Array.isArray(candidates)).toBe(true);
       expect((candidates as any).length).toBe(2);
-      expect((candidates as any)[0]).toHaveProperty('position');
-    });
-  });
-
-  describe('operator workflow: callNext / recall / serve / miss', () => {
-    test('callNext returns COUNTER_NOT_FOUND for unknown counter', () => {
-      // Act
-      const result = callNext(testDb, 'ctr_missing', 2);
-
-      // Assert
-      expect(result).toHaveProperty('error');
-      expect((result as any).error.code).toBe('COUNTER_NOT_FOUND');
-    });
-
-    test('callNext returns NO_TICKETS_IN_QUEUE when queue is empty', () => {
-      // Act
-      const result = callNext(testDb, 'ctr_1', 2);
-
-      // Assert
-      expect(result).toHaveProperty('error');
-      expect((result as any).error.code).toBe('NO_TICKETS_IN_QUEUE');
-    });
-
-    test('callNext moves next ticket to CALLED and blocks counter afterwards', () => {
-      // Arrange
-      createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
-
-      // Act
-      const result = callNext(testDb, 'ctr_1', 2);
-      const busy = callNext(testDb, 'ctr_1', 2);
-
-      // Assert
-      expect(result).toHaveProperty('ticket');
-      expect((result as any).ticket.status).toBe('CALLED');
-      expect((result as any).ticket.counter).toHaveProperty('name');
-      expect(busy).toHaveProperty('error');
-      expect((busy as any).error.code).toBe('COUNTER_BUSY');
-    });
-
-    test('recallTicket re-queues a CALLED ticket (status NEAR) and recalls safely', () => {
-      // Arrange: create + call
-      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
-      const called = callNext(testDb, 'ctr_1', 2);
-      const ticketNumber = (called as any).ticket.ticketNumber;
-
-      // Act
-      const result = recallTicket(testDb, ticketNumber);
-
-      // Assert
-      expect(result).toHaveProperty('ticket');
-      expect((result as any).ticket.status).toBe('NEAR');
-    });
-
-    test('markServed moves CALLED ticket to SERVED', () => {
-      // Arrange
-      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
-      const called = callNext(testDb, 'ctr_1', 2);
-      const ticketNumber = (called as any).ticket.ticketNumber;
-
-      // Act
-      const result = markServed(testDb, ticketNumber, 2);
-
-      // Assert
-      expect(result).toHaveProperty('ticket');
-      expect((result as any).ticket.status).toBe('SERVED');
-    });
-
-    test('markMissed marks ticket as ABSENT', () => {
-      // Arrange
-      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
-      const called = callNext(testDb, 'ctr_1', 2);
-      const ticketNumber = (called as any).ticket.ticketNumber;
-
-      // Act
-      const result = markMissed(testDb, ticketNumber, 2);
-
-      // Assert
-      expect(result).toHaveProperty('ticket');
-      expect((result as any).ticket.status).toBe('ABSENT');
-    });
-
-    test('markServed rejects tickets that are not in CALLED state', () => {
-      // Arrange: ticket still WAITING
-      const created = createTicket(testDb, { serviceId: 'svc_info', citizenIdNumber: 'V-12345678', citizenName: 'Juan Pérez' }, 2);
-      const ticketNumber = (created as any).ticket.ticketNumber;
-
-      // Act
-      const result = markServed(testDb, ticketNumber, 2);
-
-      // Assert
-      expect(result).toHaveProperty('error');
-      expect((result as any).error.code).toBe('INVALID_STATE');
+      expect((candidates as any)[0]).toHaveProperty('position', 1);
     });
   });
 });

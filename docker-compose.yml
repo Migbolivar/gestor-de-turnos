@@ -8,7 +8,11 @@ services:
       PORT: 3000
       HOST: 0.0.0.0
       DATABASE_URL: file:/app/data/gestor_turnos.db
-      CORS_ORIGIN: "true"
+      # CORS_ORIGIN: comma-separated allowlist (no wildcard in production).
+      # Example: "https://app.example.com,https://admin.example.com"
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://localhost:8080,https://localhost:8081}
+      # Required: compose refuses to start without it (fail closed).
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:?set OPERATOR_TOKEN in .env (openssl rand -hex 32)}
       NOTIFY_NEAR_TURNS: ${NOTIFY_NEAR_TURNS:-3}
       SENTRY_DSN: ${SENTRY_DSN:-}
     volumes:
@@ -32,7 +36,7 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "8080:80"
+      - "8080:8080"
 
 volumes:
   api_data:

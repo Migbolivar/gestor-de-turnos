@@ -46,6 +46,7 @@ Secretos: guardados en GitHub Secrets / GitLab CI Variables (nunca en repo).
 - `NODE_ENV=production`
 - `PORT`
 - `BASE_URL`
+- `OPERATOR_TOKEN` (**obligatoria**; token largo aleatorio, p. ej. `openssl rand -hex 32`). Sin ella, `/api/operator/*` responde `401`: el despliegue falla cerrado.
 - `DATABASE_URL` / `TURSO_DATABASE_URL` / `NEON_DATABASE_URL`
 - `NOTIFY_NEAR_TURNS`
 - `NOTIFY_WEBHOOK_URL` / `TELEGRAM_*`

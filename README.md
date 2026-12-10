@@ -64,21 +64,31 @@ Más detalle: [`docs/architecture.md`](docs/architecture.md)
 - [Tareas OpenSpec](openspec/changes/gestor-de-turnos-mvp/tasks.md)
 
 ## Demo rápida (flujo completo)
-1. Levanta el sistema: `docker compose up --build`
-2. Abre ciudadano: http://localhost:8080/#/ciudadano y crea un turno (servicio, cédula, nombre).
-3. Abre operador: http://localhost:8080/#/operador y pulsa **Llamar siguiente**.
-4. Verifica en ciudadano/pantalla la actualización en tiempo real y el estado `En atención`.
-5. Prueba **Re-llamar**, luego **Atendido** o **Ausente**.
-6. Prueba duplicado: intenta crear otro turno con la misma cédula y mismo servicio (debe rechazar).
-7. Recuperación: consulta el turno por código en la vista ciudadano.
+1. Crea la configuración y una clave de operador:
+   ```bash
+   cp .env.example .env
+   openssl rand -hex 32   # pega el valor en OPERATOR_TOKEN dentro de .env
+   ```
+2. Levanta el sistema: `docker compose up --build`
+3. Abre ciudadano: http://localhost:8080/#/ciudadano y crea un turno (servicio, cédula, nombre).
+4. Abre operador: http://localhost:8080/#/operador, introduce la clave de operador y pulsa **Llamar siguiente**.
+5. Verifica en ciudadano/pantalla la actualización en tiempo real y el estado `En atención`.
+6. Prueba **Re-llamar**, luego **Atendido** o **Ausente**.
+7. Prueba duplicado: intenta crear otro turno con la misma cédula y mismo servicio (debe rechazar).
+8. Recuperación: consulta el turno por código en la vista ciudadano.
 
 Datos seed: servicios `Información General (A)`, `Recepción de Documentos (B)`; taquillas `Taquilla 1`, `Taquilla 2`.
 
 ## Ejecución local (Paso 1 implementado: scaffold + Docker + seed)
 
 ```bash
+cp .env.example .env
 docker compose up --build
 ```
+
+> `docker-compose.yml` exige `OPERATOR_TOKEN`. Genera uno con `openssl rand -hex 32`
+> y pégalo en `.env`; sin él, compose no arranca y la API respondería `401` en
+> los endpoints de operador (fail closed).
 
 URLs:
 - Web: http://localhost:8080

@@ -1,10 +1,81 @@
 openapi: 3.0.3
 info:
   title: Gestor de Turnos API
-  version: 0.1.0
-  description: API borrador para Fila Cero / Gestor de Turnos.
+  version: 0.2.0
+  description: API para Fila Cero / Gestor de Turnos con autenticación de operador (C-01) y control de PII (C-02).
 servers:
   - url: http://localhost:3000
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: >
+        Token de operador (`OPERATOR_TOKEN`). También se acepta la cabecera
+        `x-operator-token`. Si el servidor no tiene token configurado, todas
+        las rutas de operador responden 401 (fail closed).
+  schemas:
+    Service:
+      type: object
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+        avg_service_minutes: { type: integer }
+    Counter:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+    TicketPublic:
+      type: object
+      description: Forma pública del turno (sin PII). Usada en /api/queue, /api/tickets/active con PIN incorrecto, 409.
+      properties:
+        ticketNumber: { type: string, pattern: '^[A-Z]-[A-Z0-9]{3}-\\d{3}$', example: "A-X7K-042" }
+        status: { type: string, enum: [WAITING, NEAR, CALLED, SERVED, ABSENT, CANCELLED] }
+        service: { $ref: '#/components/schemas/Service' }
+        counter: { $ref: '#/components/schemas/Counter' }
+        position: { type: integer, nullable: true }
+        peopleAhead: { type: integer, nullable: true }
+        etaMinutes: { type: integer, nullable: true }
+        createdAt: { type: string, format: date-time }
+        calledAt: { type: string, format: date-time, nullable: true }
+        servedAt: { type: string, format: date-time, nullable: true }
+        updatedAt: { type: string, format: date-time }
+    TicketOperator:
+      allOf:
+        - $ref: '#/components/schemas/TicketPublic'
+        - type: object
+          description: Forma de operador (con PII). Usada en POST /api/tickets (201), GET /api/operator/queue, GET /api/tickets/{ticketNumber} sin PIN o con PIN correcto.
+          properties:
+            id: { type: string, format: uuid }
+            citizenIdNumber: { type: string, pattern: '^[VE]-\\d{7,8}$', example: "V-12345678" }
+            citizenName: { type: string, maxLength: 120 }
+            contact: { type: string, maxLength: 200, nullable: true }
+    TicketCreateResponse:
+      type: object
+      properties:
+        ticket: { $ref: '#/components/schemas/TicketOperator' }
+        lookupPin: { type: string, pattern: '^\\d{6}$', example: "123456", description: "PIN de 6 dígitos para prueba de propiedad. Se devuelve solo una vez en la creación (201)." }
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+    ErrorResponse:
+      type: object
+      properties:
+        error: { $ref: '#/components/schemas/Error' }
+    DuplicateErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: "ACTIVE_TICKET_EXISTS" }
+            message: { type: string }
+            status: { type: integer, example: 409 }
+            ticket: { $ref: '#/components/schemas/TicketPublic' }
 paths:
   /api/services:
     get:
@@ -12,6 +83,14 @@ paths:
       responses:
         '200':
           description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  services:
+                    type: array
+                    items: { $ref: '#/components/schemas/Service' }
   /api/tickets:
     post:
       summary: Crear turno
@@ -23,13 +102,26 @@ paths:
               type: object
               required: [serviceId, citizenIdNumber, citizenName]
               properties:
-                serviceId: { type: string }
-                citizenIdNumber: { type: string, example: "V-12345678" }
-                citizenName: { type: string }
-                contact: { type: string }
+                serviceId: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+                citizenIdNumber: { type: string, pattern: '^[VE]-\\d{7,8}$', example: "V-12345678" }
+                citizenName: { type: string, minLength: 2, maxLength: 120 }
+                contact: { type: string, maxLength: 200 }
       responses:
-        '201': { description: Turno creado }
-        '409': { description: Turno activo duplicado }
+        '201':
+          description: Turno creado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TicketCreateResponse' }
+        '400':
+          description: Validación fallida
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Turno activo duplicado (devuelve forma pública sin PII)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DuplicateErrorResponse' }
   /api/tickets/{ticketNumber}:
     get:
       summary: Consultar turno por código
@@ -37,95 +129,209 @@ paths:
         - in: path
           name: ticketNumber
           required: true
-          schema: { type: string, example: "A-014" }
+          schema: { type: string, pattern: '^[A-Z]-[A-Z0-9]{3}-\\d{3}$', example: "A-X7K-042" }
+        - in: query
+          name: pin
+          schema: { type: string, pattern: '^\\d{6}$', example: "123456" }
+          description: PIN de verificación (opcional). Si se proporciona y es correcto, devuelve forma de operador (con PII). Si es incorrecto, devuelve forma pública (sin PII). Si no se proporciona, devuelve forma de operador (compatibilidad con operador).
       responses:
-        '200': { description: OK }
-        '404': { description: No encontrado }
+        '200':
+          description: OK (forma de operador o pública según PIN)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TicketOperator'
+                  - $ref: '#/components/schemas/TicketPublic'
+        '404':
+          description: No encontrado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /api/tickets/active:
     get:
-      summary: Recuperar turno activo por cédula y servicio
+      summary: Recuperar turno activo por cédula y servicio (requiere PIN)
       parameters:
         - in: query
           name: citizenIdNumber
           required: true
-          schema: { type: string }
+          schema: { type: string, pattern: '^[VE]-\\d{7,8}$', example: "V-12345678" }
         - in: query
           name: serviceId
           required: true
-          schema: { type: string }
+          schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+        - in: query
+          name: pin
+          required: true
+          schema: { type: string, pattern: '^\\d{6}$', example: "123456" }
+          description: PIN de verificación (obligatorio). Si es correcto, devuelve forma de operador (con PII). Si es incorrecto, devuelve forma pública (sin PII).
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK (forma de operador o pública según PIN)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TicketOperator'
+                  - $ref: '#/components/schemas/TicketPublic'
+        '400':
+          description: PIN obligatorio o parámetros faltantes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: No hay turno activo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /api/queue:
     get:
-      summary: Ver cola por servicio
+      summary: Ver cola pública por servicio (sin PII)
       parameters:
         - in: query
           name: serviceId
-          schema: { type: string }
+          required: true
+          schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { $ref: '#/components/schemas/Service' }
+                  current: { $ref: '#/components/schemas/TicketPublic', nullable: true }
+                  waiting:
+                    type: array
+                    items: { $ref: '#/components/schemas/TicketPublic' }
+        '404':
+          description: Servicio no encontrado
+  /api/operator/queue:
+    get:
+      summary: Ver cola de operador por servicio (con PII, requiere autenticación)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: serviceId
+          required: true
+          schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { $ref: '#/components/schemas/Service' }
+                  current: { $ref: '#/components/schemas/TicketOperator', nullable: true }
+                  waiting:
+                    type: array
+                    items: { $ref: '#/components/schemas/TicketOperator' }
+        '401':
+          description: Falta el token de operador o es incorrecto
+        '404':
+          description: Servicio no encontrado
   /api/display:
     get:
       summary: Vista de pantalla pública
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
   /api/operator/counters/{counterId}/call-next:
     post:
       summary: Llamar siguiente turno
+      security: [{ bearerAuth: [] }]
       parameters:
         - in: path
           name: counterId
           required: true
-          schema: { type: string }
+          schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
+        '401':
+          description: Falta el token de operador o es incorrecto
+        '404':
+          description: Taquilla no encontrada
+        '409':
+          description: Taquilla ocupada o sin turnos en espera
   /api/operator/tickets/{ticketNumber}/recall:
     post:
       summary: Re-llamar turno
+      security: [{ bearerAuth: [] }]
       parameters:
         - in: path
           name: ticketNumber
           required: true
-          schema: { type: string }
+          schema: { type: string, pattern: '^[A-Z]-[A-Z0-9]{3}-\\d{3}$', example: "A-X7K-042" }
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
+        '401':
+          description: Falta el token de operador o es incorrecto
+        '404':
+          description: Turno no encontrado
+        '409':
+          description: Estado inválido
   /api/operator/tickets/{ticketNumber}/serve:
     post:
       summary: Marcar turno atendido
+      security: [{ bearerAuth: [] }]
       parameters:
         - in: path
           name: ticketNumber
           required: true
-          schema: { type: string }
+          schema: { type: string, pattern: '^[A-Z]-[A-Z0-9]{3}-\\d{3}$', example: "A-X7K-042" }
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
+        '401':
+          description: Falta el token de operador o es incorrecto
+        '404':
+          description: Turno no encontrado
+        '409':
+          description: Estado inválido
   /api/operator/tickets/{ticketNumber}/miss:
     post:
       summary: Marcar turno ausente
+      security: [{ bearerAuth: [] }]
       parameters:
         - in: path
           name: ticketNumber
           required: true
-          schema: { type: string }
+          schema: { type: string, pattern: '^[A-Z]-[A-Z0-9]{3}-\\d{3}$', example: "A-X7K-042" }
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
+        '401':
+          description: Falta el token de operador o es incorrecto
+        '404':
+          description: Turno no encontrado
+        '409':
+          description: Estado inválido
   /api/events:
     get:
       summary: Stream SSE de eventos
       responses:
-        '200': { description: text/event-stream }
+        '200':
+          description: text/event-stream
   /healthz:
     get:
       summary: Liveness
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
   /readyz:
     get:
       summary: Readiness
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK
   /metrics:
     get:
       summary: Métricas Prometheus
       responses:
-        '200': { description: OK }
+        '200':
+          description: OK

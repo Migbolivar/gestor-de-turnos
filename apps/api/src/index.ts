@@ -1,18 +1,19 @@
-import Fastify, { LogController } from 'fastify';
+import Fastify, { LogController, type FastifyReply, type FastifyRequest } from 'fastify';
 import * as Sentry from '@sentry/node';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { openDb, getSeedSummary } from './db.js';
 import {
   createTicket, getTicketByNumber, getActiveTicketByCitizen,
-  getQueue, getDisplay, listServices, callNext, recallTicket, markServed, markMissed,
+  getQueue, getOperatorQueue, getDisplay, listServices, callNext, recallTicket, markServed, markMissed,
   getNearCandidates, getTicketRow
 } from './tickets.js';
 import { bus } from './events.js';
 import { notifyNear, notifyCalled } from './notify.js';
-import { validateOrThrow, validateTicketCreate, validateTicketByCode, validateQueue, validateOperatorAction } from './validators.js';
+import { validateOrThrow, validateTicketCreate, validateTicketByCode, validateQueue, validateOperatorAction, validateCounterId } from './validators.js';
 import {
   incCounter, observeHistogram, renderMetrics, renderGauges,
   HTTP_DURATION_BUCKETS, WAIT_MINUTES_BUCKETS,
@@ -21,8 +22,69 @@ import {
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATABASE_URL = process.env.DATABASE_URL || 'file:./data/gestor_turnos.db';
-const CORS_ORIGIN = process.env.CORS_ORIGIN || true;
+const NODE_ENV = process.env.NODE_ENV || 'development';
 const NEAR_TURNS = Number(process.env.NOTIFY_NEAR_TURNS || 3);
+const OPERATOR_TOKEN = process.env.OPERATOR_TOKEN || '';
+
+/**
+ * CORS allowlist (A-01): explicit origins from CORS_ORIGIN env var.
+ * Format: comma-separated list, e.g. "http://localhost:5173,https://app.example.com"
+ * In development, defaults to localhost:5173 and localhost:3000.
+ * In production, wildcard is refused - must be explicitly configured.
+ */
+function buildCorsOrigin(): string[] | boolean {
+  const raw = process.env.CORS_ORIGIN?.trim();
+  if (!raw) {
+    // Defaults for development only
+    if (NODE_ENV === 'production') {
+      throw new Error('CORS_ORIGIN must be explicitly set in production (no wildcard allowed)');
+    }
+    return ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173', 'http://127.0.0.1:3000'];
+  }
+  if (raw === 'true' || raw === '*') {
+    if (NODE_ENV === 'production') {
+      throw new Error('CORS_ORIGIN wildcard ("true" or "*") is not allowed in production');
+    }
+    return true; // Allow all in dev only
+  }
+  return raw.split(',').map(s => s.trim()).filter(Boolean);
+}
+
+const CORS_ORIGIN = buildCorsOrigin();
+
+/**
+ * Operator authentication (C-01): constant-time comparison against
+ * OPERATOR_TOKEN. Fails closed when the variable is not configured, so a
+ * forgotten environment variable can never leave queue management open.
+ */
+function isOperatorAuthorized(req: FastifyRequest): boolean {
+  if (!OPERATOR_TOKEN) return false;
+  const authorization = String(req.headers.authorization ?? '');
+  const legacyHeader = String(req.headers['x-operator-token'] ?? '');
+  const providedToken = authorization.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length).trim()
+    : legacyHeader.trim();
+  const provided = Buffer.from(providedToken, 'utf8');
+  const expected = Buffer.from(OPERATOR_TOKEN, 'utf8');
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+async function requireOperator(req: FastifyRequest, reply: FastifyReply) {
+  if (isOperatorAuthorized(req)) return;
+  // Never log the presented credential, only the failed attempt metadata.
+  req.log.warn(
+    {
+      request_id: (req as any).requestId,
+      trace_id: (req as any).traceId,
+      route: (req as any).routeOptions?.url,
+      event: 'operator_auth_failed',
+    },
+    'operator_auth_failed'
+  );
+  return reply.status(401).send({
+    error: { code: 'UNAUTHORIZED', message: 'Se requiere autenticación de operador' },
+  });
+}
 
 // Ajv for input validation (fail-fast principle) - nodebestpractices #2.11
 // Uses the Ajv instance from validators.ts via validateOrThrow
@@ -37,7 +99,41 @@ export const app = Fastify({
   logController: new LogController({ disableRequestLogging: true }),
 });
 
+// ─── CORS (A-01): registered at app construction so tests exercise it ───
+// Note: app.register returns Promise but we don't await here; Fastify processes
+// plugins before routes are added, so CORS will be ready when routes execute.
+app.register(cors, { origin: CORS_ORIGIN });
+
+// ─── Rate Limiting (A-02): 60 req/min per IP on public write/lookup routes ───
+// Per spec: openspec/specs/queue-management.md
+// Applied globally with custom keyGenerator to limit per IP.
+// We'll add route-specific limits via skipSuccessfulRequests/skipFailedRequests or
+// by checking route in the hook. Simpler: global limit with higher threshold for health checks.
+// Note: plugin options typed as any to satisfy TypeScript (fastify-rate-limit types incomplete)
+app.register(rateLimit, {
+  global: true,
+  max: 60,
+  timeWindow: '1 minute',
+  keyGenerator: (req: any) => req.ip,
+  allowList: ['127.0.0.1', '::1'], // Allow localhost unlimited in dev
+  // Skip rate limiting for health checks and metrics
+  skip: (req: any) => req.url.startsWith('/healthz') || req.url.startsWith('/readyz') || req.url.startsWith('/metrics'),
+  // Custom error response
+  errorResponseBuilder: (req: any, context: any) => ({
+    error: {
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: `Demasiadas peticiones. Límite: ${context.max} por minuto. Reintente en ${Math.ceil(context.ttl / 1000)}s.`
+    }
+  }),
+  addHeaders: {
+    'x-ratelimit-limit': true,
+    'x-ratelimit-remaining': true,
+    'x-ratelimit-reset': true,
+  },
+} as any);
+
 // Global error handler: maps domain errors (statusCode/code) to JSON responses
+// B-04: Sanitize error messages - don't leak internal details on 5xx errors
 app.setErrorHandler((error, req, reply) => {
   const appError = error as { statusCode?: number; code?: string; message?: unknown };
   const status = appError.statusCode ?? 500;
@@ -55,7 +151,9 @@ app.setErrorHandler((error, req, reply) => {
   if (process.env.SENTRY_DSN) {
     Sentry.captureException(error);
   }
-  reply.status(status).send({ error: { code, message } });
+  // Don't leak internal error details on 5xx responses
+  const safeMessage = status >= 500 ? 'Error interno del servidor' : message;
+  reply.status(status).send({ error: { code, message: safeMessage } });
 });
 
 // ─── Observability: correlation id, W3C trace context & structured request logs ───
@@ -150,7 +248,10 @@ app.get('/readyz', async (_req, reply) => {
   }
 });
 
-app.get('/metrics', async (_req, reply) => {
+// Protected endpoints (B-04): require operator auth for sensitive info
+app.get('/api/services', async () => ({ services: listServices(db) }));
+app.get('/api/seed', { preHandler: requireOperator }, async () => getSeedSummary(db));
+app.get('/metrics', { preHandler: requireOperator }, async (_req, reply) => {
   // Point-in-time gauges derived from the DB at scrape time.
   const totals = db.prepare(`
     SELECT
@@ -198,9 +299,6 @@ app.get('/metrics', async (_req, reply) => {
   reply.type('text/plain; version=0.0.4; charset=utf-8').send(body);
 });
 
-app.get('/api/services', async () => ({ services: listServices(db) }));
-app.get('/api/seed', async () => getSeedSummary(db));
-
 app.post('/api/tickets', async (req, reply) => {
   // Validate input using Ajv (nodebestpractices #2.11)
   validateOrThrow(validateTicketCreate, req.body as any);
@@ -212,32 +310,39 @@ app.post('/api/tickets', async (req, reply) => {
     contact: body.contact ? String(body.contact) : undefined
   }, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
-  const ticket = (result as any).ticket;
+  const { ticket, lookupPin } = result as any;
   incCounter('tickets_created_total', 'Tickets created', { service: ticket.service?.id ?? 'unknown' });
   bus.publish({ type: 'ticket.created', serviceId: ticket.service?.id, ticketNumber: ticket.ticketNumber, ts: new Date().toISOString() });
   bus.publish({ type: 'queue.updated', serviceId: ticket.service?.id, ts: new Date().toISOString() });
   await emitNearForService(ticket.service?.id);
-  return reply.status(201).send(ticket);
+  // 201 returns ticket (operator shape with PII) + lookupPin (only once)
+  return reply.status(201).send({ ticket, lookupPin });
 });
 
 app.get('/api/tickets/:ticketNumber', async (req, reply) => {
   // Validate input using Ajv (nodebestpractices #2.11)
   const { ticketNumber } = req.params as { ticketNumber: string };
   validateOrThrow(validateTicketByCode, { code: ticketNumber });
-  const ticket = getTicketByNumber(db, ticketNumber);
+  // Optional PIN for ownership proof (C-02). If provided and valid, returns operator shape (with PII).
+  // If provided but invalid, returns public shape (no PII). If not provided, returns operator shape (backward compat for operator).
+  const pin = (req.query as any).pin as string | undefined;
+  const ticket = getTicketByNumber(db, ticketNumber, pin);
   if (!ticket) return reply.status(404).send({ error: { code: 'TICKET_NOT_FOUND', message: 'Turno no encontrado' } });
   return ticket;
 });
 
 app.get('/api/tickets/active', async (req, reply) => {
   // Validate input using Ajv (nodebestpractices #2.11)
-  const { serviceId: serviceIdQuery, citizenIdNumber: citizenIdNumberQuery } = req.query as { serviceId: string; citizenIdNumber: string };
+  const { serviceId: serviceIdQuery, citizenIdNumber: citizenIdNumberQuery, pin: pinQuery } = req.query as { serviceId: string; citizenIdNumber: string; pin?: string };
   validateOrThrow(validateQueue, { serviceId: serviceIdQuery || '' });
   const citizenIdNumber = citizenIdNumberQuery || '';
   const serviceId = serviceIdQuery || '';
+  const pin = pinQuery;
   if (!citizenIdNumber || !serviceId) return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'citizenIdNumber y serviceId son obligatorios' } });
-  const ticket = getActiveTicketByCitizen(db, citizenIdNumber, serviceId);
-  if (!ticket) return reply.status(404).send({ error: { code: 'TICKET_NOT_FOUND', message: 'No hay turno activo' } });
+  // PIN is required for citizen lookup (C-02)
+  if (!pin) return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'PIN de verificación es obligatorio' } });
+  const ticket = getActiveTicketByCitizen(db, citizenIdNumber, serviceId, pin);
+  if (!ticket) return reply.status(404).send({ error: { code: 'TICKET_NOT_FOUND', message: 'No hay turno activo o PIN incorrecto' } });
   return ticket;
 });
 
@@ -249,12 +354,21 @@ app.get('/api/queue', async (req, reply) => {
   return queue;
 });
 
+// Authenticated operator queue (C-02): returns operator shape with PII
+app.get('/api/operator/queue', { preHandler: requireOperator }, async (req, reply) => {
+  const { serviceId } = req.query as { serviceId: string };
+  if (!serviceId) return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'serviceId es obligatorio' } });
+  const queue = getOperatorQueue(db, String(serviceId));
+  if (!queue) return reply.status(404).send({ error: { code: 'SERVICE_NOT_FOUND', message: 'Servicio no encontrado' } });
+  return queue;
+});
+
 app.get('/api/display', async () => getDisplay(db));
 
-app.post('/api/operator/counters/:counterId/call-next', async (req, reply) => {
+app.post('/api/operator/counters/:counterId/call-next', { preHandler: requireOperator }, async (req, reply) => {
   // Validate input using Ajv (nodebestpractices #2.11)
   const { counterId } = req.params as { counterId: string };
-  validateOrThrow(validateOperatorAction, { ticketNumber: counterId });
+  validateOrThrow(validateCounterId, { counterId });
   const result = callNext(db, counterId, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
   const r = result as any;
@@ -271,7 +385,7 @@ app.post('/api/operator/counters/:counterId/call-next', async (req, reply) => {
   return result;
 });
 
-app.post('/api/operator/tickets/:ticketNumber/recall', async (req, reply) => {
+app.post('/api/operator/tickets/:ticketNumber/recall', { preHandler: requireOperator }, async (req, reply) => {
   // Validate input using Ajv (nodebestpractices #2.11)
   const { ticketNumber } = req.params as { ticketNumber: string };
   validateOrThrow(validateOperatorAction, { ticketNumber });
@@ -284,8 +398,9 @@ app.post('/api/operator/tickets/:ticketNumber/recall', async (req, reply) => {
   return result;
 });
 
-app.post('/api/operator/tickets/:ticketNumber/serve', async (req, reply) => {
+app.post('/api/operator/tickets/:ticketNumber/serve', { preHandler: requireOperator }, async (req, reply) => {
   const { ticketNumber } = req.params as { ticketNumber: string };
+  validateOrThrow(validateOperatorAction, { ticketNumber });
   const result = markServed(db, ticketNumber, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
   const r = result as any;
@@ -299,8 +414,9 @@ app.post('/api/operator/tickets/:ticketNumber/serve', async (req, reply) => {
   return result;
 });
 
-app.post('/api/operator/tickets/:ticketNumber/miss', async (req, reply) => {
+app.post('/api/operator/tickets/:ticketNumber/miss', { preHandler: requireOperator }, async (req, reply) => {
   const { ticketNumber } = req.params as { ticketNumber: string };
+  validateOrThrow(validateOperatorAction, { ticketNumber });
   const result = markMissed(db, ticketNumber, NEAR_TURNS);
   if ('error' in result) { const err = (result as any).error; return reply.status(err.status).send({ error: err }); }
   const r = result as any;
@@ -357,7 +473,6 @@ process.on('SIGTERM', close);
 
 /** Starts the Fastify server (exported for testability) */
 export async function startServer() {
-  await app.register(cors, { origin: CORS_ORIGIN === 'true' ? true : CORS_ORIGIN });
   await app.ready();
   try {
     await app.listen({ port: PORT, host: HOST });

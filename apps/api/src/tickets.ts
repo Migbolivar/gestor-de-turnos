@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DB } from './db.js';
 import { validateOrThrow, validateTicketCreate } from './validators.js';
 
@@ -10,7 +10,7 @@ type ServiceRow = { id: string; code: string; name: string; avg_service_minutes:
 type CounterRow = { id: string; name: string; service_id: string; active: number };
 type TicketRow = {
   id: string; service_id: string; counter_id: string | null; ticket_number: string;
-  citizen_id_number: string; citizen_name: string; contact: string | null;
+  citizen_id_number: string; citizen_name: string; contact: string | null; lookup_pin: string | null;
   status: TicketStatus; position_snapshot: number | null; eta_minutes_snapshot: number | null;
   created_at: string; called_at: string | null; served_at: string | null; updated_at: string;
 };
@@ -21,8 +21,30 @@ function normalizeCedula(v: string) {
   return v.trim().toUpperCase().replace(/\s+/g, '');
 }
 
+/**
+ * Generate a cryptographically random 6-digit PIN for ticket lookup ownership proof.
+ * Returned only once at ticket creation (C-02).
+ */
+function generateLookupPin(): string {
+  // 6 digits = ~20 bits entropy, sufficient for rate-limited online lookup
+  const buf = randomBytes(3);
+  const num = buf.readUIntBE(0, 3) % 1_000_000;
+  return String(num).padStart(6, '0');
+}
+
+/**
+ * Generate unpredictable ticket number: {serviceCode}-{random3}-{seq3}
+ * e.g. A-X7K-042 — not purely sequential, prevents enumeration (C-02).
+ * Random part uses only alphanumeric chars (A-Z, 0-9) to match validation pattern.
+ */
 function makeTicketNumber(serviceCode: string, seq: number) {
-  return `${serviceCode}-${String(seq).padStart(3, '0')}`;
+  const alphanumeric = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const buf = randomBytes(3);
+  let randomPart = '';
+  for (let i = 0; i < 3; i++) {
+    randomPart += alphanumeric[buf[i] % alphanumeric.length];
+  }
+  return `${serviceCode}-${randomPart}-${String(seq).padStart(3, '0')}`;
 }
 
 function nextSequence(db: DB, serviceId: string, serviceCode: string) {
@@ -30,7 +52,7 @@ function nextSequence(db: DB, serviceId: string, serviceCode: string) {
     `SELECT ticket_number FROM tickets WHERE service_id = ? ORDER BY created_at DESC LIMIT 1`
   ).get(serviceId) as { ticket_number: string } | undefined;
   if (!row) return 1;
-  const m = row.ticket_number.match(/(\d+)$/);
+  const m = row.ticket_number.match(/-(\d{3})$/);
   const last = m ? parseInt(m[1], 10) : 0;
   return last + 1;
 }
@@ -68,7 +90,29 @@ function calcEtaMinutes(db: DB, serviceId: string, ahead: number) {
   return Math.max(0, ahead * avg);
 }
 
-function shapeTicket(db: DB, t: TicketRow) {
+/** Public ticket shape: no PII (citizenIdNumber, citizenName, contact). Used for public queue, 409, display. */
+function shapePublicTicket(db: DB, t: TicketRow) {
+  const svc = db.prepare('SELECT id, code, name FROM services WHERE id = ?').get(t.service_id) as any;
+  const counter = t.counter_id ? db.prepare('SELECT id, name FROM counters WHERE id = ?').get(t.counter_id) as any : null;
+  const ahead = (t.status === 'WAITING' || t.status === 'NEAR') ? peopleAhead(db, t.service_id, t.id) : 0;
+  const eta = (t.status === 'WAITING' || t.status === 'NEAR') ? calcEtaMinutes(db, t.service_id, ahead ?? 0) : 0;
+  return {
+    ticketNumber: t.ticket_number,
+    status: t.status,
+    service: svc ? { id: svc.id, code: svc.code, name: svc.name } : null,
+    counter: counter ? { id: counter.id, name: counter.name } : null,
+    position: (t.status === 'WAITING' || t.status === 'NEAR') ? queuePosition(db, t.service_id, t.id) : null,
+    peopleAhead: ahead,
+    etaMinutes: eta,
+    createdAt: t.created_at,
+    calledAt: t.called_at,
+    servedAt: t.served_at,
+    updatedAt: t.updated_at
+  };
+}
+
+/** Operator ticket shape: includes PII for queue management. Used for authenticated operator endpoints. */
+function shapeOperatorTicket(db: DB, t: TicketRow) {
   const svc = db.prepare('SELECT id, code, name FROM services WHERE id = ?').get(t.service_id) as any;
   const counter = t.counter_id ? db.prepare('SELECT id, name FROM counters WHERE id = ?').get(t.counter_id) as any : null;
   const ahead = (t.status === 'WAITING' || t.status === 'NEAR') ? peopleAhead(db, t.service_id, t.id) : 0;
@@ -125,8 +169,11 @@ export function createTicket(db: DB, input: { serviceId: string; citizenIdNumber
     `SELECT * FROM tickets WHERE citizen_id_number = ? AND service_id = ? AND status IN ('WAITING','NEAR','CALLED') ORDER BY created_at DESC LIMIT 1`
   ).get(citizenIdNumber, input.serviceId) as TicketRow | undefined;
   if (existing) {
-    return { error: { status: 409, code: 'ACTIVE_TICKET_EXISTS', message: 'Ya existe un turno activo para esta cédula en este servicio', ticket: shapeTicket(db, existing) } } as const;
+    // 409 returns PUBLIC shape (no PII) per C-02
+    return { error: { status: 409, code: 'ACTIVE_TICKET_EXISTS', message: 'Ya existe un turno activo para esta cédula en este servicio', ticket: shapePublicTicket(db, existing) } } as const;
   }
+
+  const lookupPin = generateLookupPin();
 
   const created = db.transaction(() => {
     const seq = nextSequence(db, service.id, service.code);
@@ -140,28 +187,52 @@ export function createTicket(db: DB, input: { serviceId: string; citizenIdNumber
     const ahead = aheadRow.c;
     const eta = calcEtaMinutes(db, service.id, ahead);
     db.prepare(`
-      INSERT INTO tickets (id, service_id, counter_id, ticket_number, citizen_id_number, citizen_name, contact, status, position_snapshot, eta_minutes_snapshot, created_at, called_at, served_at, updated_at)
-      VALUES (?, ?, NULL, ?, ?, ?, ?, 'WAITING', ?, ?, ?, NULL, NULL, ?)
-    `).run(id, service.id, ticketNumber, citizenIdNumber, citizenName, contact, ahead + 1, eta, ts, ts);
+      INSERT INTO tickets (id, service_id, counter_id, ticket_number, citizen_id_number, citizen_name, contact, lookup_pin, status, position_snapshot, eta_minutes_snapshot, created_at, called_at, served_at, updated_at)
+      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'WAITING', ?, ?, ?, NULL, NULL, ?)
+    `).run(id, service.id, ticketNumber, citizenIdNumber, citizenName, contact, lookupPin, ahead + 1, eta, ts, ts);
     recordEvent(db, id, 'CREATED', { ticketNumber, serviceId: service.id });
     refreshNearStatuses(db, service.id, nearTurns);
     return db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as TicketRow;
   })();
 
-  return { ticket: shapeTicket(db, created) } as const;
+  // 201 returns operator shape (with PII) + lookupPin (only once)
+  return { ticket: shapeOperatorTicket(db, created), lookupPin } as const;
 }
 
-export function getTicketByNumber(db: DB, ticketNumber: string) {
+/**
+ * Get ticket by number with optional PIN verification.
+ * If PIN is provided, verifies it matches the ticket's lookup_pin.
+ * Returns operator shape (with PII) if PIN matches or not provided (for backward compat with operator endpoints).
+ * Returns public shape (no PII) if PIN provided but doesn't match.
+ */
+export function getTicketByNumber(db: DB, ticketNumber: string, pin?: string) {
   const row = db.prepare('SELECT * FROM tickets WHERE ticket_number = ?').get(ticketNumber.toUpperCase()) as TicketRow | undefined;
   if (!row) return null;
-  return shapeTicket(db, row);
+  // If PIN provided, verify it; if invalid, return public shape only
+  if (pin !== undefined) {
+    const pinMatch = row.lookup_pin !== null && timingSafeEqual(Buffer.from(pin), Buffer.from(row.lookup_pin));
+    return pinMatch ? shapeOperatorTicket(db, row) : shapePublicTicket(db, row);
+  }
+  // No PIN provided: return operator shape (for internal/operator use)
+  return shapeOperatorTicket(db, row);
 }
 
-export function getActiveTicketByCitizen(db: DB, citizenIdNumber: string, serviceId: string) {
+/**
+ * Get active ticket by citizen with optional PIN verification.
+ * If PIN is provided, verifies it matches the ticket's lookup_pin.
+ * Returns operator shape (with PII) if PIN matches.
+ * Returns public shape (no PII) if PIN provided but doesn't match.
+ * Returns null if no PIN provided (citizen must provide PIN).
+ */
+export function getActiveTicketByCitizen(db: DB, citizenIdNumber: string, serviceId: string, pin?: string) {
   const row = db.prepare(
     `SELECT * FROM tickets WHERE citizen_id_number = ? AND service_id = ? AND status IN ('WAITING','NEAR','CALLED') ORDER BY created_at DESC LIMIT 1`
   ).get(normalizeCedula(citizenIdNumber), serviceId) as TicketRow | undefined;
-  return row ? shapeTicket(db, row) : null;
+  if (!row) return null;
+  // PIN is required for citizen lookup (C-02)
+  if (pin === undefined) return null;
+  const pinMatch = row.lookup_pin !== null && timingSafeEqual(Buffer.from(pin), Buffer.from(row.lookup_pin));
+  return pinMatch ? shapeOperatorTicket(db, row) : shapePublicTicket(db, row);
 }
 
 export function getQueue(db: DB, serviceId: string) {
@@ -169,13 +240,33 @@ export function getQueue(db: DB, serviceId: string) {
   if (!service) return null;
   const waiting = (db.prepare(
     `SELECT * FROM tickets WHERE service_id = ? AND status IN ('WAITING','NEAR') ORDER BY created_at ASC`
-  ).all(serviceId) as TicketRow[]).map(t => shapeTicket(db, t));
+  ).all(serviceId) as TicketRow[]).map(t => shapePublicTicket(db, t));
   const current = (db.prepare(
     `SELECT * FROM tickets WHERE service_id = ? AND status = 'CALLED' ORDER BY called_at DESC LIMIT 1`
   ).get(serviceId) as TicketRow | undefined);
   return {
     service: { id: service.id, code: service.code, name: service.name },
-    current: current ? shapeTicket(db, current) : null,
+    current: current ? shapePublicTicket(db, current) : null,
+    waiting
+  };
+}
+
+/**
+ * Operator queue: returns operator shape (with PII) for authenticated operator panel.
+ * Requires operator authentication (C-01 + C-02).
+ */
+export function getOperatorQueue(db: DB, serviceId: string) {
+  const service = getService(db, serviceId);
+  if (!service) return null;
+  const waiting = (db.prepare(
+    `SELECT * FROM tickets WHERE service_id = ? AND status IN ('WAITING','NEAR') ORDER BY created_at ASC`
+  ).all(serviceId) as TicketRow[]).map(t => shapeOperatorTicket(db, t));
+  const current = (db.prepare(
+    `SELECT * FROM tickets WHERE service_id = ? AND status = 'CALLED' ORDER BY called_at DESC LIMIT 1`
+  ).get(serviceId) as TicketRow | undefined);
+  return {
+    service: { id: service.id, code: service.code, name: service.name },
+    current: current ? shapeOperatorTicket(db, current) : null,
     waiting
   };
 }
@@ -222,7 +313,7 @@ export function callNext(db: DB, counterId: string, nearTurns: number) {
       `SELECT * FROM tickets WHERE counter_id = ? AND status = 'CALLED' LIMIT 1`
     ).get(counterId) as TicketRow | undefined;
     if (current) {
-      return { error: { status: 409, code: 'COUNTER_BUSY', message: 'La taquilla ya tiene un turno en atención', ticket: shapeTicket(db, current) } } as const;
+      return { error: { status: 409, code: 'COUNTER_BUSY', message: 'La taquilla ya tiene un turno en atención', ticket: shapeOperatorTicket(db, current) } } as const;
     }
     const next = db.prepare(
       `SELECT * FROM tickets WHERE service_id = ? AND status IN ('WAITING','NEAR') ORDER BY created_at ASC LIMIT 1`
@@ -234,7 +325,7 @@ export function callNext(db: DB, counterId: string, nearTurns: number) {
     recordEvent(db, next.id, 'CALLED', { counterId, counterName: counter.name });
     refreshNearStatuses(db, counter.service_id, nearTurns);
     const updated = db.prepare('SELECT * FROM tickets WHERE id = ?').get(next.id) as TicketRow;
-    return { ticket: shapeTicket(db, updated), counter: { id: counter.id, name: counter.name } } as const;
+    return { ticket: shapeOperatorTicket(db, updated), counter: { id: counter.id, name: counter.name } } as const;
   })();
 
   return result;
@@ -248,7 +339,7 @@ export function recallTicket(db: DB, ticketNumber: string) {
   const ts = now();
   db.prepare(`UPDATE tickets SET status='NEAR', updated_at=? WHERE id=?`).run(ts, row.id);
   const updated = db.prepare('SELECT * FROM tickets WHERE id = ?').get(row.id) as TicketRow;
-  return { ticket: shapeTicket(db, updated) } as const;
+  return { ticket: shapeOperatorTicket(db, updated) } as const;
 }
 
 export function markServed(db: DB, ticketNumber: string, nearTurns: number) {
@@ -260,7 +351,7 @@ export function markServed(db: DB, ticketNumber: string, nearTurns: number) {
   recordEvent(db, row.id, 'SERVED', {});
   refreshNearStatuses(db, row.service_id, nearTurns);
   const updated = db.prepare('SELECT * FROM tickets WHERE id = ?').get(row.id) as TicketRow;
-  return { ticket: shapeTicket(db, updated) } as const;
+  return { ticket: shapeOperatorTicket(db, updated) } as const;
 }
 
 export function markMissed(db: DB, ticketNumber: string, nearTurns: number) {
@@ -272,5 +363,5 @@ export function markMissed(db: DB, ticketNumber: string, nearTurns: number) {
   recordEvent(db, row.id, 'MISSED', {});
   refreshNearStatuses(db, row.service_id, nearTurns);
   const updated = db.prepare('SELECT * FROM tickets WHERE id = ?').get(row.id) as TicketRow;
-  return { ticket: shapeTicket(db, updated) } as const;
+  return { ticket: shapeOperatorTicket(db, updated) } as const;
 }

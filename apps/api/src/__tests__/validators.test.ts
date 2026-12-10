@@ -55,8 +55,14 @@ describe('Unit: Validators (real Ajv implementation)', () => {
   });
 
   describe('validateTicketByCode', () => {
-    test('accepts a valid ticket code', () => {
-      expect(validateTicketByCode({ code: 'A-001' }).valid).toBe(true);
+    test('accepts a valid ticket code (new format)', () => {
+      expect(validateTicketByCode({ code: 'A-X7K-042' }).valid).toBe(true);
+      expect(validateTicketByCode({ code: 'B-ABC-001' }).valid).toBe(true);
+    });
+
+    test('rejects old sequential format', () => {
+      expect(validateTicketByCode({ code: 'A-001' }).valid).toBe(false);
+      expect(validateTicketByCode({ code: 'A-1' }).valid).toBe(false);
     });
 
     test('rejects missing code', () => {
@@ -67,16 +73,26 @@ describe('Unit: Validators (real Ajv implementation)', () => {
   describe('validateQueue', () => {
     test('accepts a valid serviceId query', () => {
       expect(validateQueue({ serviceId: 'svc_info' }).valid).toBe(true);
+      expect(validateQueue({ serviceId: 'ctr_1' }).valid).toBe(true);
     });
 
     test('rejects missing serviceId', () => {
       expect(validateQueue({}).valid).toBe(false);
     });
+
+    test('rejects invalid serviceId pattern', () => {
+      expect(validateQueue({ serviceId: 'invalid id!' }).valid).toBe(false);
+    });
   });
 
   describe('validateOperatorAction', () => {
-    test('accepts a valid ticketNumber action', () => {
-      expect(validateOperatorAction({ ticketNumber: 'A-001' }).valid).toBe(true);
+    test('accepts a valid ticketNumber action (new format)', () => {
+      expect(validateOperatorAction({ ticketNumber: 'A-X7K-042' }).valid).toBe(true);
+      expect(validateOperatorAction({ ticketNumber: 'B-ABC-001' }).valid).toBe(true);
+    });
+
+    test('rejects old sequential format', () => {
+      expect(validateOperatorAction({ ticketNumber: 'A-001' }).valid).toBe(false);
     });
 
     test('rejects missing ticketNumber', () => {

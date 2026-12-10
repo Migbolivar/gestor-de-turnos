@@ -3,10 +3,13 @@ import { useEffect, useMemo, useState } from 'react';
 type View = 'ciudadano' | 'operador' | 'pantalla';
 type Service = { id: string; code: string; name: string; avg_service_minutes: number };
 type Ticket = {
-  ticketNumber: string; status: string; citizenIdNumber: string; citizenName: string;
+  ticketNumber: string; status: string;
   service?: { id: string; code: string; name: string } | null;
   counter?: { id: string; name: string } | null;
   position: number | null; peopleAhead: number | null; etaMinutes: number | null;
+  citizenName?: string; // only present in operator responses
+  citizenIdNumber?: string; // only present in operator responses
+  contact?: string; // only present in operator responses
 };
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000';
@@ -91,30 +94,35 @@ function Ciudadano({ services }: { services: Service[] }) {
   const [contacto, setContacto] = useState('');
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [lookup, setLookup] = useState('');
+  const [lookupPin, setLookupPin] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  async function refreshTicket(code: string) {
-    try { const t = await api(`/api/tickets/${encodeURIComponent(code)}`); setTicket(t); } catch {}
+  async function refreshTicket(code: string, pin?: string) {
+    const url = pin ? `/api/tickets/${encodeURIComponent(code)}?pin=${encodeURIComponent(pin)}` : `/api/tickets/${encodeURIComponent(code)}`;
+    try { const t = await api(url); setTicket(t); } catch {}
   }
 
   useSSE((e) => {
     if (!ticket) return;
-    // refresh on any relevant event
-    refreshTicket(ticket.ticketNumber);
+    // refresh on any relevant event, include PIN if we have it
+    refreshTicket(ticket.ticketNumber, lookupPin || undefined);
   });
 
   useEffect(() => {
     if (!ticket) return;
-    const id = setInterval(() => refreshTicket(ticket.ticketNumber), 10000); // fallback polling
+    const id = setInterval(() => refreshTicket(ticket.ticketNumber, lookupPin || undefined), 10000); // fallback polling
     return () => clearInterval(id);
-  }, [ticket?.ticketNumber]);
+  }, [ticket?.ticketNumber, lookupPin]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setErr(''); setMsg('');
     try {
-      const t = await api('/api/tickets', { method: 'POST', body: JSON.stringify({ serviceId, citizenIdNumber: cedula, citizenName: nombre, contact: contacto || undefined }) });
-      setTicket(t); setMsg(`Turno creado: ${t.ticketNumber}`);
+      const res = await api('/api/tickets', { method: 'POST', body: JSON.stringify({ serviceId, citizenIdNumber: cedula, citizenName: nombre, contact: contacto || undefined }) });
+      // New response format: { ticket, lookupPin }
+      setTicket(res.ticket);
+      if (res.lookupPin) { setLookupPin(res.lookupPin); setMsg(`Turno creado: ${res.ticket.ticketNumber} — PIN: ${res.lookupPin} (guárdalo para consultar)`); }
+      else { setMsg(`Turno creado: ${res.ticket.ticketNumber}`); }
     } catch (e: any) {
       setErr(e.message);
       if (e?.data?.error?.ticket) setTicket(e.data.error.ticket);
@@ -123,7 +131,10 @@ function Ciudadano({ services }: { services: Service[] }) {
 
   async function buscar() {
     setErr(''); setMsg('');
-    try { const t = await api(`/api/tickets/${encodeURIComponent(lookup.trim())}`); setTicket(t); setMsg('Turno encontrado'); }
+    const code = lookup.trim();
+    if (!code) { setErr('Introduce un código de turno'); return; }
+    if (!lookupPin) { setErr('Introduce el PIN de verificación'); return; }
+    try { const t = await api(`/api/tickets/${encodeURIComponent(code)}?pin=${encodeURIComponent(lookupPin)}`); setTicket(t); setMsg('Turno encontrado'); }
     catch (e: any) { setErr(e.message); }
   }
 
@@ -146,7 +157,8 @@ function Ciudadano({ services }: { services: Service[] }) {
       <div className="card" style={{marginBottom:12}}>
         <strong>Consultar turno por código</strong>
         <div className="actions">
-          <input value={lookup} onChange={e=>setLookup(e.target.value)} placeholder="Ej: A-001" />
+          <input value={lookup} onChange={e=>setLookup(e.target.value)} placeholder="Ej: A-X7K-042" />
+          <input value={lookupPin} onChange={e=>setLookupPin(e.target.value)} placeholder="PIN (6 dígitos)" maxLength={6} />
           <button onClick={buscar} type="button">Consultar</button>
         </div>
       </div>
@@ -175,6 +187,10 @@ function Operador({ services }: { services: Service[] }) {
   const [queue, setQueue] = useState<any>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  // The operator token lives only in this tab (sessionStorage), never in
+  // localStorage and never in the bundle. It is sent as a Bearer header.
+  const [token, setToken] = useState<string>(() => sessionStorage.getItem('operator_token') || '');
+  const [tokenInput, setTokenInput] = useState('');
 
   useEffect(() => { if (services[0] && !serviceId) setServiceId(services[0].id); }, [services]);
   useEffect(() => {
@@ -184,7 +200,7 @@ function Operador({ services }: { services: Service[] }) {
 
   async function load() {
     if (!serviceId) return;
-    try { setQueue(await api(`/api/queue?serviceId=${encodeURIComponent(serviceId)}`)); } catch {}
+    try { setQueue(await operatorApi(`/api/operator/queue?serviceId=${encodeURIComponent(serviceId)}`)); } catch {}
   }
   useEffect(() => { load(); }, [serviceId]);
   useSSE(() => { load(); });
@@ -192,14 +208,67 @@ function Operador({ services }: { services: Service[] }) {
 
   async function action(fn: () => Promise<any>) {
     setErr(''); setMsg('');
+    if (!token) { setErr('Introduce la clave de operador para gestionar la cola.'); return; }
     try { const r = await fn(); setMsg(`OK: ${r?.ticket?.ticketNumber || 'acción realizada'}`); await load(); }
-    catch(e:any){ setErr(e.message); await load(); }
+    catch(e:any){
+      setErr(e.status === 401 ? 'Clave de operador incorrecta o no configurada en el servidor (401).' : e.message);
+      await load();
+    }
+  }
+
+  function saveToken(e: React.FormEvent) {
+    e.preventDefault();
+    const value = tokenInput.trim();
+    if (!value) return;
+    sessionStorage.setItem('operator_token', value);
+    setToken(value);
+    setTokenInput('');
+    setErr('');
+    setMsg('Clave de operador guardada para esta pestaña.');
+  }
+
+  function forgetToken() {
+    sessionStorage.removeItem('operator_token');
+    setToken('');
+    setErr('');
+    setMsg('Clave de operador eliminada de esta pestaña.');
+  }
+
+  function operatorApi(path: string, opts?: RequestInit) {
+    return api(path, {
+      ...opts,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
   }
 
   const current = queue?.current;
   return (
     <section>
       <h2>Panel de operador</h2>
+
+      <form className="card" onSubmit={saveToken} style={{marginBottom:12}}>
+        <strong>Acceso de operador</strong>
+        <div className="actions" style={{marginTop:8}}>
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={e => setTokenInput(e.target.value)}
+            placeholder="Clave de operador"
+            autoComplete="current-password"
+          />
+          <button type="submit" disabled={!tokenInput.trim()}>Guardar clave</button>
+          {token && <button type="button" onClick={forgetToken}>Quitar clave</button>}
+        </div>
+        <small className="muted">
+          {token
+            ? 'Clave guardada solo en esta pestaña (sessionStorage).'
+            : 'Sin clave, el servidor rechaza las acciones de operador con 401.'}
+        </small>
+      </form>
+
       <div className="grid">
         <label>Servicio
           <select value={serviceId} onChange={e=>setServiceId(e.target.value)}>
@@ -215,10 +284,10 @@ function Operador({ services }: { services: Service[] }) {
       </div>
 
       <div className="actions">
-        <button className="primary" onClick={() => action(() => api(`/api/operator/counters/${counterId}/call-next`, {method:'POST'}))}>Llamar siguiente</button>
-        <button onClick={() => current && action(() => api(`/api/operator/tickets/${current.ticketNumber}/recall`, {method:'POST'}))} disabled={!current}>Re-llamar</button>
-        <button onClick={() => current && action(() => api(`/api/operator/tickets/${current.ticketNumber}/serve`, {method:'POST'}))} disabled={!current}>Atendido</button>
-        <button onClick={() => current && action(() => api(`/api/operator/tickets/${current.ticketNumber}/miss`, {method:'POST'}))} disabled={!current}>Ausente</button>
+        <button className="primary" onClick={() => action(() => operatorApi(`/api/operator/counters/${counterId}/call-next`, {method:'POST'}))}>Llamar siguiente</button>
+        <button onClick={() => current && action(() => operatorApi(`/api/operator/tickets/${current.ticketNumber}/recall`, {method:'POST'}))} disabled={!current}>Re-llamar</button>
+        <button onClick={() => current && action(() => operatorApi(`/api/operator/tickets/${current.ticketNumber}/serve`, {method:'POST'}))} disabled={!current}>Atendido</button>
+        <button onClick={() => current && action(() => operatorApi(`/api/operator/tickets/${current.ticketNumber}/miss`, {method:'POST'}))} disabled={!current}>Ausente</button>
       </div>
 
       {msg && <p style={{color:'#0b6e4f', fontWeight:600}}>{msg}</p>}

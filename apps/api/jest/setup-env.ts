@@ -11,3 +11,5 @@ process.env.SENTRY_DSN = '';
 process.env.TELEGRAM_BOT_TOKEN = '';
 process.env.TELEGRAM_CHAT_ID = '';
 process.env.NOTIFY_WEBHOOK_URL = '';
+// Operator auth (C-01 regression tests use this deterministic token)
+process.env.OPERATOR_TOKEN = 'test-operator-token';
